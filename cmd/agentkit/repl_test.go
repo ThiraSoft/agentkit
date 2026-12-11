@@ -198,3 +198,53 @@ func TestFinalAnswerEmpty(t *testing.T) {
 		t.Fatalf("out %q, errOut %q", out.String(), errOut.String())
 	}
 }
+
+// -compact counts the tool calls on one line: printed once done in a log,
+// rewritten in place on a terminal, with the failures counted apart.
+func TestCompactTrace(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		tty      bool
+		fail     bool
+		want     []string
+		unwanted []string
+	}{
+		{"log", false, false, []string{"Let me look.", "\n[1 tool call]\n", "Report: done."}, []string{"[look", "(thinking...)", "\r"}},
+		{"terminal", true, false, []string{"(thinking...)\r\033[KLet me look.", "\n\r\033[K[1 tool call]\n", "Report: done."}, []string{"[look"}},
+		{"failed", false, true, []string{"[1 tool call, 1 failed]"}, []string{"failed:"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := agentkit.Tool{Name: "look", Run: func(context.Context, json.RawMessage) (string, error) {
+				if tc.fail {
+					return "", errors.New("no light")
+				}
+				return "seen", nil
+			}}
+			agent, err := agentkit.New(context.Background(), agentkit.Config{ProviderImpl: &calling{}, Tools: []agentkit.Tool{tool}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer agent.Close()
+			var out, errOut bytes.Buffer
+			r := &repl{agent: agent, conv: agent.NewConversation("s"), out: &out, errOut: &errOut,
+				final: true, verbose: true, compact: true, tty: tc.tty,
+				turnCtx: func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) }}
+			if !r.send("go") {
+				t.Fatalf("turn failed: %s", errOut.String())
+			}
+			if out.String() != "Report: done.\n" {
+				t.Fatalf("out %q", out.String())
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(errOut.String(), w) {
+					t.Errorf("errOut %q lacks %q", errOut.String(), w)
+				}
+			}
+			for _, u := range tc.unwanted {
+				if strings.Contains(errOut.String(), u) {
+					t.Errorf("errOut %q has %q", errOut.String(), u)
+				}
+			}
+		})
+	}
+}

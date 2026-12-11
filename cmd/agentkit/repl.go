@@ -30,6 +30,10 @@ type repl struct {
 	// and what came before it nowhere: what -p does. verbose sends that to
 	// errOut instead.
 	final, verbose bool
+	// compact counts the tool calls on one line instead of a line each
+	// (-compact); tty says the trace goes to a terminal, where the line is
+	// rewritten in place.
+	compact, tty bool
 }
 
 // run reads in until it ends or a line says /quit.
@@ -94,7 +98,7 @@ func (r *repl) send(text string) bool {
 			stream, trace = r.errOut, r.errOut
 		}
 	}
-	turn, err := r.conv.Send(ctx, text, agentkit.Hooks{
+	hooks := agentkit.Hooks{
 		OnText: func(chunk string) { fmt.Fprint(stream, chunk) },
 		OnToolCall: func(c agentkit.ToolCall) {
 			fmt.Fprintf(trace, "\n[%s %s]\n", c.Name, c.Arguments)
@@ -106,7 +110,22 @@ func (r *repl) send(text string) bool {
 			}
 			fmt.Fprintf(trace, "[%s: %d bytes]\n", res.Name, len(res.Content))
 		},
-	})
+	}
+	var ct *compactTrace
+	if r.compact && trace != io.Discard {
+		ct = &compactTrace{w: trace, tty: r.tty}
+		hooks.OnText = func(chunk string) {
+			ct.text()
+			fmt.Fprint(stream, chunk)
+		}
+		hooks.OnToolCall = func(agentkit.ToolCall) { ct.call() }
+		hooks.OnToolResult = func(res agentkit.ToolResult) { ct.result(res.Err != "") }
+		ct.start()
+	}
+	turn, err := r.conv.Send(ctx, text, hooks)
+	if ct != nil {
+		ct.done()
+	}
 	fmt.Fprintln(stream)
 	if r.final && err == nil && !turn.Interrupted {
 		msgs := r.conv.Messages()

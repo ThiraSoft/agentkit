@@ -40,6 +40,7 @@ func main() {
 	prompt := flag.String("p", "", "send this message, print the answer and leave; - reads it from stdin")
 	session := flag.String("session", "", "a JSON file the conversation is read from and written to")
 	verbose := flag.Bool("v", false, "with -p, show on stderr what the model writes on the way and its tool calls")
+	compact := flag.Bool("compact", false, "show the tool calls as one line counting them, not one line each; the session file keeps the detail")
 	workdir := flag.String("workdir", "", "the directory the built-in tools work in, instead of the config's")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
@@ -113,10 +114,12 @@ func main() {
 		conv = agent.NewConversation(systemPrompt(*system, agent.System()))
 	}
 	r := &repl{
-		agent:  agent,
-		conv:   conv,
-		out:    os.Stdout,
-		errOut: os.Stderr,
+		agent:   agent,
+		conv:    conv,
+		out:     os.Stdout,
+		errOut:  os.Stderr,
+		compact: *compact,
+		tty:     isTerminal(os.Stderr),
 		turnCtx: func() (context.Context, context.CancelFunc) {
 			turnCtx, cancel := context.WithCancel(ctx)
 			mu.Lock()
