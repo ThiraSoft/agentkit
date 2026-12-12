@@ -1,23 +1,41 @@
 package main
 
 // The compact trace: instead of a line per tool call and per result, one
-// line counting them, rewritten in place on a terminal, and "(thinking...)"
-// while the model has not said anything yet. A pane stays readable through
-// a long run; the detail of every call is still in the session file.
+// line counting them, rewritten in place on a terminal. While agentkit waits
+// for the model, at the start of the turn and between two steps, a braille
+// spinner turns with the seconds waited, alone on its line or before the
+// counter, until the model writes or calls a tool. A pane stays readable
+// through a long run, and shows a model still at work; the detail of every
+// call is still in the session file.
 
 import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
+	"time"
 )
 
+// spinFrames turn every spinTick.
+var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+const spinTick = 100 * time.Millisecond
+
+// compactTrace is written from the turn's goroutine and from the spinner's:
+// mu orders them.
 type compactTrace struct {
 	w   io.Writer
 	tty bool // rewrite the counter in place; elsewhere, print it once done
 
+	mu            sync.Mutex
 	calls, failed int
-	counting      bool // the counter line is the last thing written
-	thinking      bool // "(thinking...)" is the last thing written
+	counting      bool      // the counter line is the last thing written
+	waiting       bool      // the spinner is drawn, the model has not answered yet
+	since         time.Time // when the wait began
+	frame         int
+	stop          chan struct{} // closes the spinner's goroutine
+	stopped       chan struct{}
+	now           func() time.Time // time.Now, a clock in tests
 }
 
 // isTerminal reports whether w is a character device: a terminal, where a
@@ -42,32 +60,74 @@ func (c *compactTrace) label() string {
 	return s + "]"
 }
 
-// start says the model is working, on a terminal only: a log has no use for
-// a line that is about to disappear.
+// start begins the turn's trace: on a terminal, the spinner's goroutine,
+// which draws only while agentkit waits for the model.
 func (c *compactTrace) start() {
-	if c.tty {
-		fmt.Fprint(c.w, "(thinking...)")
-		c.thinking = true
+	if c.now == nil {
+		c.now = time.Now
 	}
+	if !c.tty {
+		return
+	}
+	c.stop, c.stopped = make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(c.stopped)
+		t := time.NewTicker(spinTick)
+		defer t.Stop()
+		for {
+			select {
+			case <-c.stop:
+				return
+			case <-t.C:
+				c.mu.Lock()
+				if c.waiting {
+					c.frame++
+					c.redraw()
+				}
+				c.mu.Unlock()
+			}
+		}
+	}()
 }
 
-// clearThinking erases "(thinking...)" before anything else is written.
-func (c *compactTrace) clearThinking() {
-	if c.thinking {
+// wait says a model call begins: the spinner shows until it answers.
+func (c *compactTrace) wait() {
+	if !c.tty {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.waiting, c.since, c.frame = true, c.now(), 0
+	c.redraw()
+}
+
+// answered takes the spinner off, the counter left as it was. Called with
+// c.mu held.
+func (c *compactTrace) answered() {
+	if !c.waiting {
+		return
+	}
+	c.waiting = false
+	if c.counting {
+		c.redraw()
+	} else {
 		fmt.Fprint(c.w, "\r\033[K")
-		c.thinking = false
 	}
 }
 
-// text comes before a chunk of the model's text: the counter line, if it
-// was the last thing written, is finished first.
+// text comes before a chunk of the model's text: the spinner goes, and the
+// counter line, if it was the last thing written, is finished first.
 func (c *compactTrace) text() {
-	c.clearThinking()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answered()
 	c.endCount()
 }
 
 func (c *compactTrace) call() {
-	c.clearThinking()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answered()
 	if !c.counting {
 		fmt.Fprintln(c.w)
 		c.counting = true
@@ -77,16 +137,34 @@ func (c *compactTrace) call() {
 }
 
 func (c *compactTrace) result(failed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if failed {
 		c.failed++
 		c.redraw()
 	}
 }
 
+// redraw rewrites the line in place: the counter, if there is one, and the
+// spinner with the seconds waited while agentkit waits. Called with c.mu
+// held.
 func (c *compactTrace) redraw() {
-	if c.tty {
-		fmt.Fprint(c.w, "\r\033[K"+c.label())
+	if !c.tty {
+		return
 	}
+	line := ""
+	if c.counting {
+		line = c.label()
+	}
+	if c.waiting {
+		spin := fmt.Sprintf("%s %ds", spinFrames[c.frame%len(spinFrames)], int(c.now().Sub(c.since).Seconds()))
+		if line == "" {
+			line = spin
+		} else {
+			line = spinFrames[c.frame%len(spinFrames)] + " " + line + fmt.Sprintf(" · %ds", int(c.now().Sub(c.since).Seconds()))
+		}
+	}
+	fmt.Fprint(c.w, "\r\033[K"+line)
 }
 
 // endCount finishes the counter line: a newline on a terminal, where it is
@@ -103,8 +181,15 @@ func (c *compactTrace) endCount() {
 	c.counting = false
 }
 
-// done closes the turn's trace.
+// done closes the turn's trace and stops the spinner.
 func (c *compactTrace) done() {
-	c.clearThinking()
+	if c.stop != nil {
+		close(c.stop)
+		<-c.stopped
+		c.stop = nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answered()
 	c.endCount()
 }

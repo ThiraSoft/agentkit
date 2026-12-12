@@ -69,13 +69,13 @@ type block struct {
 // session is the file a conversation is kept in. written mirrors what the
 // file holds, so that each save appends only what changed.
 type session struct {
-	home      string // the agentkit directory (~/.agentkit)
-	path      string
-	id        string
-	cwd       string
-	auto      bool // a file agentkit named, under home; not one given with -session
-	written   []llm.Message
-	cutAt     int64 // where a last line cut short begins, dropped on the next save; -1 if none
+	home    string // the agentkit directory (~/.agentkit)
+	path    string
+	id      string
+	cwd     string
+	auto    bool // a file agentkit named, under home; not one given with -session
+	written []llm.Message
+	cutAt   int64 // where a last line cut short begins, dropped on the next save; -1 if none
 }
 
 // agentkitHome is $AGENTKIT_HOME, else ~/.agentkit.

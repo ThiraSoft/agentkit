@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ThiraSoft/agentkit"
 	"github.com/ThiraSoft/agentkit/llm"
@@ -159,8 +161,8 @@ func TestCompactTrace(t *testing.T) {
 		want     []string
 		unwanted []string
 	}{
-		{"log", false, false, []string{"Let me look.", "\n[1 tool call]\n", "Report: done."}, []string{"[look", "(thinking...)", "\r"}},
-		{"terminal", true, false, []string{"(thinking...)\r\033[KLet me look.", "\n\r\033[K[1 tool call]\n", "Report: done."}, []string{"[look"}},
+		{"log", false, false, []string{"Let me look.", "\n[1 tool call]\n", "Report: done."}, []string{"[look", "⠋", "\r"}},
+		{"terminal", true, false, []string{"⠋ 0s\r\033[KLet me look.", "\n\r\033[K[1 tool call]\r\033[K⠋ [1 tool call] · 0s\r\033[K[1 tool call]\nReport: done."}, []string{"[look"}},
 		{"failed", false, true, []string{"[1 tool call, 1 failed]"}, []string{"failed:"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,4 +199,45 @@ func TestCompactTrace(t *testing.T) {
 			}
 		})
 	}
+}
+
+// While agentkit waits, the spinner turns and counts the seconds; it goes
+// as soon as the model answers.
+func TestCompactSpinner(t *testing.T) {
+	var buf syncBuffer
+	clock := time.Unix(0, 0)
+	var mu sync.Mutex
+	c := &compactTrace{w: &buf, tty: true, now: func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }}
+	c.start()
+	c.wait()
+	mu.Lock()
+	clock = clock.Add(3 * time.Second)
+	mu.Unlock()
+	time.Sleep(3 * spinTick)
+	c.text()
+	got := buf.String()
+	c.done()
+	if !strings.Contains(got, "⠋ 0s") || !strings.Contains(got, " 3s") || !strings.HasSuffix(got, "\r\033[K") {
+		t.Fatalf("trace %q", got)
+	}
+	if after := buf.String(); after != got {
+		t.Fatalf("the spinner drew after the answer: %q", after[len(got):])
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

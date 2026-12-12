@@ -166,6 +166,12 @@ func (r *repl) send(text string) bool {
 			ct.call()
 		}
 		hooks.OnToolResult = func(res agentkit.ToolResult) { ct.result(res.Err != "") }
+		prepare := hooks.Prepare
+		hooks.Prepare = func(msgs []llm.Message) []llm.Message {
+			msgs = prepare(msgs)
+			ct.wait()
+			return msgs
+		}
 		ct.start()
 	}
 	turn, err := r.conv.Send(ctx, text, hooks)
