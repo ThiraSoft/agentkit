@@ -34,7 +34,7 @@ var initProviders = []initProvider{
 	{"gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY"},
 	{"mistral", "Mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY"},
 	{"ollama", "Ollama (local)", "http://localhost:11434", ""},
-	{"llamacpp", "llama.cpp server (local)", "http://localhost:8080", ""},
+	{"llamacpp", "llama.cpp server (local)", "http://localhost:8080/v1", ""},
 	{"openai-compat", "OpenAI-compatible server (vLLM, golem…)", "", ""},
 }
 

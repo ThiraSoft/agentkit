@@ -96,3 +96,21 @@ func TestSelector(t *testing.T) {
 
 // needsModelOrURL are the providers whose template does not load as written.
 var needsModelOrURL = []string{"anthropic", "openai", "gemini", "mistral", "ollama", "openai-compat"}
+
+// The baseURL a template shows in a comment is the provider's own default,
+// so that uncommenting it changes nothing.
+func TestTemplateBaseURLs(t *testing.T) {
+	want := map[string]string{
+		"anthropic": "https://api.anthropic.com/v1",
+		"openai":    "https://api.openai.com/v1",
+		"gemini":    "https://generativelanguage.googleapis.com/v1beta",
+		"mistral":   "https://api.mistral.ai/v1",
+		"ollama":    "http://localhost:11434",
+		"llamacpp":  "http://localhost:8080/v1",
+	}
+	for _, p := range initProviders {
+		if w, ok := want[p.name]; ok && p.baseURL != w {
+			t.Errorf("%s: %s, want %s", p.name, p.baseURL, w)
+		}
+	}
+}
