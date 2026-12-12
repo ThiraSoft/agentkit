@@ -3,11 +3,15 @@ package agentkit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/ThiraSoft/agentkit/mcp"
 )
@@ -66,10 +70,28 @@ var placeholder = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // mcp, Dial does the same when it connects.
 // An unknown field is an error. Tools and ProviderImpl, being Go, are for
 // the caller to add to the returned Config.
+//
+// A file whose name ends in .md is Markdown instead: the same fields in a
+// YAML front matter between two "---" lines, and the system prompt in the
+// body that follows, as it is written. system in the front matter and a
+// body together are an error.
+//
+//	---
+//	provider: anthropic
+//	model: claude-sonnet-5
+//	tools: [read_file, grep]
+//	---
+//
+//	You are a careful engineer.
 func LoadConfig(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("agentkit: %w", err)
+	}
+	if strings.EqualFold(filepath.Ext(path), ".md") {
+		if raw, err = markdownConfig(raw); err != nil {
+			return Config{}, fmt.Errorf("agentkit: %s: %w", path, err)
+		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -103,6 +125,35 @@ func LoadConfig(path string) (Config, error) {
 		DropReasoning:  f.DropReasoning,
 		Thinking:       f.Thinking,
 	}, nil
+}
+
+// markdownConfig turns a Markdown config into the JSON LoadConfig reads:
+// the front matter's fields, and the body as system. Going through JSON
+// keeps one set of field names and the check of unknown ones.
+func markdownConfig(raw []byte) ([]byte, error) {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	rest, ok := strings.CutPrefix(text, "---\n")
+	if !ok {
+		return nil, errors.New("no front matter: the file must open with a --- line")
+	}
+	front, body, ok := strings.Cut(rest, "\n---\n")
+	if !ok {
+		front, ok = strings.CutSuffix(rest, "\n---")
+		if !ok {
+			return nil, errors.New("the front matter has no closing --- line")
+		}
+	}
+	fields := map[string]any{}
+	if err := yaml.Unmarshal([]byte(front), &fields); err != nil {
+		return nil, fmt.Errorf("front matter: %w", err)
+	}
+	if body = strings.TrimSpace(body); body != "" {
+		if _, ok := fields["system"]; ok {
+			return nil, errors.New("system is both in the front matter and in the body")
+		}
+		fields["system"] = body
+	}
+	return json.Marshal(fields)
 }
 
 // expandHome replaces a leading ~ by the home directory.

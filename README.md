@@ -212,6 +212,22 @@ The other fields are `baseURL`, `maxSteps`, `maxToolResult`, `temperature`,
 `apiKey`, `baseURL`, `workdir` and the MCP servers is replaced by the
 environment variable; an unknown field is an error.
 
+A file whose name ends in `.md` holds the same fields in a YAML front matter,
+and the system prompt in the Markdown body that follows, as written:
+
+```markdown
+---
+provider: anthropic
+model: claude-sonnet-5
+apiKey: ${ANTHROPIC_API_KEY}
+tools: [read_file, grep]
+---
+
+You are a careful engineer.
+
+- Read before you change anything.
+```
+
 `extraBody` adds raw fields to the body of every request, for the providers
 that speak OpenAI's format: `top_p`, `presence_penalty`,
 `chat_template_kwargs` and whatever else the server reads. `timeout`, in
