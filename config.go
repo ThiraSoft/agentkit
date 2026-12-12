@@ -1,7 +1,6 @@
 package agentkit
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,7 +67,9 @@ var placeholder = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // none if absent. ${VAR} in apiKey, baseURL and workdir is replaced by the
 // environment variable, and a leading ~ in workdir by the home directory; in
 // mcp, Dial does the same when it connects.
-// An unknown field is an error. Tools and ProviderImpl, being Go, are for
+// Every field that is unknown, of the wrong type, missing (provider; model
+// for a provider that needs it; baseURL for openai-compat) or out of range
+// is told at once, by name, in a *ConfigError. Tools and ProviderImpl, being Go, are for
 // the caller to add to the returned Config.
 //
 // A file whose name ends in .md is Markdown instead: the same fields in a
@@ -93,17 +94,13 @@ func LoadConfig(path string) (Config, error) {
 			return Config{}, fmt.Errorf("agentkit: %s: %w", path, err)
 		}
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 	var f fileConfig
-	if err := dec.Decode(&f); err != nil {
+	problems, err := decodeConfig(raw, &f)
+	if err != nil {
 		return Config{}, fmt.Errorf("agentkit: %s: %w", path, err)
 	}
-	if dec.More() {
-		return Config{}, fmt.Errorf("agentkit: %s: more than one JSON value", path)
-	}
-	if f.Provider == "" {
-		return Config{}, fmt.Errorf("agentkit: %s: no provider", path)
+	if problems = append(problems, checkConfig(&f)...); len(problems) > 0 {
+		return Config{}, &ConfigError{Path: path, Problems: problems}
 	}
 	return Config{
 		Provider:       f.Provider,

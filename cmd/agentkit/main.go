@@ -22,6 +22,7 @@ import (
 var version = "dev"
 
 const usageText = `usage: agentkit [flags]
+       agentkit init [-provider p] [name]   writes a new agent's config, <name>.md
 
 Talk with a model and its tools, one line at a time. ` + help + `.
 Ctrl-C cuts the answer under way, and leaves at the prompt.
@@ -38,6 +39,15 @@ one of that id, and -session the file's if it exists.
 `
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "init" {
+		if err := runInit(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			if !errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(os.Stderr, "agentkit:", err)
+			}
+			os.Exit(2)
+		}
+		return
+	}
 	config := flag.String("config", "", "a JSON agent file, as agentkit.LoadConfig reads it")
 	provider := flag.String("provider", "", "without -config: openai, gemini, anthropic, mistral, ollama, llamacpp or openai-compat")
 	model := flag.String("model", "", "without -config: the model")
@@ -62,7 +72,12 @@ func main() {
 	}
 	cfg, err := loadConfig(*config, *provider, *model, *baseURL)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "agentkit:", err)
+		// LoadConfig's errors name agentkit already.
+		if msg := err.Error(); strings.HasPrefix(msg, "agentkit: ") {
+			fmt.Fprintln(os.Stderr, msg)
+		} else {
+			fmt.Fprintln(os.Stderr, "agentkit:", msg)
+		}
 		os.Exit(2)
 	}
 	if *workdir != "" {

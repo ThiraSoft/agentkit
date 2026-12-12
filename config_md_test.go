@@ -76,7 +76,7 @@ Tu es Nova.
 	}
 	// The system prompt may be in the front matter when the body is empty;
 	// Windows line ends are read too.
-	cfg, err = LoadConfig(write("crlf.md", "---\r\nprovider: openai\r\nsystem: short\r\n---\r\n"))
+	cfg, err = LoadConfig(write("crlf.md", "---\r\nprovider: openai\r\nmodel: m\r\nsystem: short\r\n---\r\n"))
 	if err != nil || cfg.System != "short" {
 		t.Fatalf("cfg %+v, err %v", cfg, err)
 	}

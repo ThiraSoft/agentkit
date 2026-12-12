@@ -1,6 +1,7 @@
 package agentkit
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +58,7 @@ func TestLoadConfigRefuses(t *testing.T) {
 		"unknown field": `{"provider": "gemini", "modle": "x"}`,
 		"no provider":   `{"model": "x"}`,
 		"not JSON":      `{`,
-		"two objects":   `{"provider": "gemini"} {"provider": "openai"}`,
+		"two objects":   `{"provider": "gemini", "model": "m"} {"provider": "openai"}`,
 	}
 	for name, content := range cases {
 		if _, err := LoadConfig(writeConfig(t, content)); err == nil || !strings.HasPrefix(err.Error(), "agentkit: ") {
@@ -74,6 +75,7 @@ func TestLoadConfigTools(t *testing.T) {
 	t.Setenv("AK_TEST_REPO", "src/repo")
 	cfg, err := LoadConfig(writeConfig(t, `{
 		"provider": "gemini",
+		"model": "m",
 		"tools": ["read_file", "bash"],
 		"workdir": "~/${AK_TEST_REPO}",
 		"system": "Be brief.",
@@ -88,7 +90,7 @@ func TestLoadConfigTools(t *testing.T) {
 	if strings.Join(cfg.Builtins, ",") != "read_file,bash" || cfg.Workdir != "/home/someone/src/repo" || cfg.System != "Be brief." || cfg.ExtraBody["top_p"] != 0.8 || cfg.Timeout != 30*time.Minute || !cfg.DropReasoning || cfg.Thinking == nil || *cfg.Thinking {
 		t.Fatalf("%+v", cfg)
 	}
-	cfg, err = LoadConfig(writeConfig(t, `{"provider": "gemini"}`))
+	cfg, err = LoadConfig(writeConfig(t, `{"provider": "gemini", "model": "m"}`))
 	if err != nil || cfg.Builtins != nil || cfg.Workdir != "" {
 		t.Fatalf("%+v %v", cfg, err)
 	}
@@ -106,5 +108,45 @@ func TestExampleImplementer(t *testing.T) {
 	}
 	if _, err := BuiltinTools(t.TempDir(), cfg.Builtins); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Every problem of a config is told at once, each by its field's name.
+func TestLoadConfigProblems(t *testing.T) {
+	_, err := LoadConfig(writeConfig(t, `{
+		"provider": "openai-compat",
+		"modle": "x",
+		"maxSteps": "many",
+		"temperature": 3,
+		"tools": ["read_file", "rm"],
+		"mcp": [{"name": "web", "transport": "pigeon"}, {"transport": "stdio"}]
+	}`))
+	var ce *ConfigError
+	if !errors.As(err, &ce) {
+		t.Fatalf("err %v", err)
+	}
+	want := []string{
+		"maxSteps: expected an integer, got string",
+		"modle: unknown field (model?)",
+		"baseURL: missing, openai-compat needs the server's address",
+		`tools: no built-in tool "rm"`,
+		`mcp "web": unknown transport "pigeon"`,
+		"mcp[1]: name missing",
+		"mcp[1]: command missing",
+		"temperature: 3 is out of 0 to 2",
+	}
+	for _, w := range want {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("%q lacks %q", err, w)
+		}
+	}
+	if len(ce.Problems) != len(want) {
+		t.Errorf("%d problems, want %d:\n%s", len(ce.Problems), len(want), err)
+	}
+	if _, err := LoadConfig(writeConfig(t, `{"provider": "anthropic"}`)); err == nil || !strings.Contains(err.Error(), "model: missing") {
+		t.Errorf("no model: %v", err)
+	}
+	if _, err := LoadConfig(writeConfig(t, `{"provider": "claude", "model": "m"}`)); err == nil || !strings.Contains(err.Error(), `provider: unknown "claude"`) {
+		t.Errorf("unknown provider: %v", err)
 	}
 }
