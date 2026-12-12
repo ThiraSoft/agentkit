@@ -47,6 +47,9 @@ type Hooks struct {
 	// OnInterrupt receives the text written by the model during an interrupted
 	// turn and returns what should be kept in history.
 	OnInterrupt func(written string) (kept string)
+	// OnQueued receives a message given to Queue when it goes into the
+	// history, on its way to the model.
+	OnQueued func(text string)
 }
 
 // Turn summarizes a Send.
@@ -55,6 +58,10 @@ type Turn struct {
 	Steps       int    // model calls
 	Interrupted bool
 	Usage       llm.Usage // summed over the model calls of the turn
+	// Unsent are the messages given to Queue that never reached the
+	// model, the turn having ended first (an error, MaxSteps, an
+	// interruption), in the order they were queued.
+	Unsent []string
 }
 
 // Conversation holds history, including the system prompt, and has only
@@ -65,11 +72,14 @@ type Conversation struct {
 	mu       sync.Mutex
 	messages []llm.Message // messages[0] is always the system prompt
 	running  *run
+	queue    []string // Queue's messages, not yet in messages
 }
 
 type run struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	// closing: the turn takes no more queued messages, it is ending.
+	closing bool
 }
 
 // NewConversation starts a conversation, optionally with existing history
@@ -103,6 +113,7 @@ func (c *Conversation) Reset() {
 	defer c.mu.Unlock()
 	c.stopRunning()
 	c.messages = c.messages[:1:1]
+	c.queue = nil
 }
 
 // stopRunning cancels the active turn and waits until it finishes writing.
@@ -115,6 +126,48 @@ func (c *Conversation) stopRunning() {
 		<-prev.done
 		c.mu.Lock()
 	}
+}
+
+// Queue gives text to the active turn without interrupting it: it goes
+// into the history as a user message at the turn's next step, after the
+// results of the tools under way, or, if the model is answering, once it
+// has answered, the turn then going on with it. Messages queued together
+// go in together, as one message.
+//
+// It returns false when no turn takes it: none is running, or the one
+// running is ending; Send it then. Messages that a turn took but did not
+// send are in its Turn.Unsent. Queue may be called from a hook.
+func (c *Conversation) Queue(text string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running == nil || c.running.closing {
+		return false
+	}
+	c.queue = append(c.queue, text)
+	return true
+}
+
+// takeQueue moves the queued messages into the history, as one user
+// message, and tells h. With last set and nothing queued, the turn takes
+// no more: it reports whether there was anything.
+func (c *Conversation) takeQueue(r *run, h Hooks, last bool) bool {
+	c.mu.Lock()
+	q := c.queue
+	c.queue = nil
+	if len(q) == 0 {
+		if last {
+			r.closing = true
+		}
+		c.mu.Unlock()
+		return false
+	}
+	text := strings.Join(q, "\n\n")
+	c.messages = append(c.messages, llm.Message{Role: "user", Content: text})
+	c.mu.Unlock()
+	if h.OnQueued != nil {
+		h.OnQueued(text)
+	}
+	return true
 }
 
 // Send appends text to the history and runs the model and its tools
@@ -143,14 +196,22 @@ func (c *Conversation) Send(ctx context.Context, text string, h Hooks) (Turn, er
 	c.messages = append(c.messages, llm.Message{Role: "user", Content: text})
 	c.mu.Unlock()
 
-	return c.loop(ctx, h, start)
+	turn, err := c.loop(ctx, h, start, r)
+	c.mu.Lock()
+	r.closing = true
+	turn.Unsent, c.queue = c.queue, nil
+	c.mu.Unlock()
+	return turn, err
 }
 
-func (c *Conversation) loop(ctx context.Context, h Hooks, start int) (Turn, error) {
+func (c *Conversation) loop(ctx context.Context, h Hooks, start int, r *run) (Turn, error) {
 	a := c.agent
 	var turn Turn
 	for turn.Steps < a.maxSteps {
 		turn.Steps++
+		if turn.Steps > 1 {
+			c.takeQueue(r, h, false)
+		}
 		req := c.Messages()
 		if h.Prepare != nil {
 			req = h.Prepare(req)
@@ -180,6 +241,11 @@ func (c *Conversation) loop(ctx context.Context, h Hooks, start int) (Turn, erro
 			c.add(*resp)
 		}
 		if len(resp.ToolCalls) == 0 {
+			// Messages queued while the model answered make the turn go
+			// on, with them.
+			if ctx.Err() == nil && turn.Steps < a.maxSteps && c.takeQueue(r, h, true) {
+				continue
+			}
 			if h.OnFinish != nil {
 				h.OnFinish()
 			}
