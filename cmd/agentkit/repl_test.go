@@ -162,7 +162,7 @@ func TestCompactTrace(t *testing.T) {
 		unwanted []string
 	}{
 		{"log", false, false, []string{"Let me look.", "\n[1 tool call]\n", "Report: done."}, []string{"[look", "⠋", "\r"}},
-		{"terminal", true, false, []string{"⠋ 0s\r\033[KLet me look.", "\n\r\033[K[1 tool call]\r\033[K⠋ [1 tool call] · 0s\r\033[K[1 tool call]\nReport: done."}, []string{"[look"}},
+		{"terminal", true, false, []string{"⠋ Thinking... 0s\r\033[KLet me look.", "\n\r\033[K[1 tool call]\r\033[K⠋ [1 tool call] · Thinking... 0s\r\033[K[1 tool call]\nReport: done."}, []string{"[look"}},
 		{"failed", false, true, []string{"[1 tool call, 1 failed]"}, []string{"failed:"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -217,7 +217,7 @@ func TestCompactSpinner(t *testing.T) {
 	c.text()
 	got := buf.String()
 	c.done()
-	if !strings.Contains(got, "⠋ 0s") || !strings.Contains(got, " 3s") || !strings.HasSuffix(got, "\r\033[K") {
+	if !strings.Contains(got, "⠋ Thinking... 0s") || !strings.Contains(got, "Thinking... 3s") || !strings.HasSuffix(got, "\r\033[K") {
 		t.Fatalf("trace %q", got)
 	}
 	if after := buf.String(); after != got {
@@ -240,4 +240,33 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// Without -compact, a terminal gets the spinner too, and a line per tool
+// call and result as before; a log gets no spinner.
+func TestSpinnerWithoutCompact(t *testing.T) {
+	for _, tty := range []bool{true, false} {
+		tool := agentkit.Tool{Name: "look", Run: func(context.Context, json.RawMessage) (string, error) { return "seen", nil }}
+		agent, err := agentkit.New(context.Background(), agentkit.Config{ProviderImpl: &calling{}, Tools: []agentkit.Tool{tool}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		r := &repl{agent: agent, conv: agent.NewConversation("s"), out: &out, errOut: &errOut, tty: tty,
+			turnCtx: func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) }}
+		if !r.send("go") {
+			t.Fatalf("turn failed: %s", errOut.String())
+		}
+		agent.Close()
+		trace := errOut.String()
+		if !strings.Contains(trace, "[look {}]") || !strings.Contains(trace, "[look: 4 bytes]") {
+			t.Errorf("tty %v: trace %q lacks the tool lines", tty, trace)
+		}
+		if spin := strings.Contains(trace, "⠋ Thinking... 0s"); spin != tty {
+			t.Errorf("tty %v: spinner %v in %q", tty, spin, trace)
+		}
+		if !strings.Contains(out.String(), "Let me look.") || !strings.Contains(out.String(), "Report: done.") {
+			t.Errorf("tty %v: out %q", tty, out.String())
+		}
+	}
 }

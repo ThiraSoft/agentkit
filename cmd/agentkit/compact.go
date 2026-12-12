@@ -26,6 +26,9 @@ const spinTick = 100 * time.Millisecond
 type compactTrace struct {
 	w   io.Writer
 	tty bool // rewrite the counter in place; elsewhere, print it once done
+	// lines writes a line per tool call and result instead of the counter
+	// (agentkit without -compact): only the spinner is shared.
+	lines bool
 
 	mu            sync.Mutex
 	calls, failed int
@@ -145,6 +148,14 @@ func (c *compactTrace) result(failed bool) {
 	}
 }
 
+// line writes a tool call's or result's line, the spinner taken off first.
+func (c *compactTrace) line(s string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answered()
+	fmt.Fprint(c.w, s)
+}
+
 // redraw rewrites the line in place: the counter, if there is one, and the
 // spinner with the seconds waited while agentkit waits. Called with c.mu
 // held.
@@ -157,11 +168,12 @@ func (c *compactTrace) redraw() {
 		line = c.label()
 	}
 	if c.waiting {
-		spin := fmt.Sprintf("%s %ds", spinFrames[c.frame%len(spinFrames)], int(c.now().Sub(c.since).Seconds()))
+		frame := spinFrames[c.frame%len(spinFrames)]
+		waited := fmt.Sprintf("Thinking... %ds", int(c.now().Sub(c.since).Seconds()))
 		if line == "" {
-			line = spin
+			line = frame + " " + waited
 		} else {
-			line = spinFrames[c.frame%len(spinFrames)] + " " + line + fmt.Sprintf(" · %ds", int(c.now().Sub(c.since).Seconds()))
+			line = frame + " " + line + " · " + waited
 		}
 	}
 	fmt.Fprint(c.w, "\r\033[K"+line)

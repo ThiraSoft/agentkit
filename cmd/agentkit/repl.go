@@ -154,18 +154,34 @@ func (r *repl) send(text string) bool {
 		r.report("working", "", c.Name)
 		onCall(c)
 	}
+	// The spinner shows on a terminal in both modes; -compact also counts
+	// the tool calls on one line, and a log gets the compact count printed
+	// once done.
 	var ct *compactTrace
-	if r.compact && trace != io.Discard {
-		ct = &compactTrace{w: trace, tty: r.tty}
+	if trace != io.Discard && (r.compact || r.tty) {
+		ct = &compactTrace{w: trace, tty: r.tty, lines: !r.compact}
 		hooks.OnText = func(chunk string) {
 			ct.text()
 			fmt.Fprint(stream, chunk)
 		}
 		hooks.OnToolCall = func(c agentkit.ToolCall) {
 			r.report("working", "", c.Name)
+			if ct.lines {
+				ct.line(fmt.Sprintf("\n[%s %s]\n", c.Name, c.Arguments))
+				return
+			}
 			ct.call()
 		}
-		hooks.OnToolResult = func(res agentkit.ToolResult) { ct.result(res.Err != "") }
+		hooks.OnToolResult = func(res agentkit.ToolResult) {
+			switch {
+			case !ct.lines:
+				ct.result(res.Err != "")
+			case res.Err != "":
+				ct.line(fmt.Sprintf("[%s failed: %s]\n", res.Name, res.Err))
+			default:
+				ct.line(fmt.Sprintf("[%s: %d bytes]\n", res.Name, len(res.Content)))
+			}
+		}
 		prepare := hooks.Prepare
 		hooks.Prepare = func(msgs []llm.Message) []llm.Message {
 			msgs = prepare(msgs)
