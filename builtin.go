@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,7 +39,16 @@ func Builtins() []string {
 // reach outside dir, through .. or a link. bash runs sh -c in dir and can do
 // anything the process can: name it only for an agent you would let type in
 // your terminal.
+//
+// bash can also start a command in the background, and brings job_output,
+// job_kill and job_list with it to follow such jobs. Built here, a job
+// lives on until it ends; through Config.Builtins, the Agent's Close kills
+// it, and its end comes to Agent.Notifications.
 func BuiltinTools(dir string, names []string) ([]Tool, error) {
+	return builtinTools(dir, names, newJobs(false))
+}
+
+func builtinTools(dir string, names []string, js *jobs) ([]Tool, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, fmt.Errorf("agentkit: workdir: %w", err)
@@ -63,14 +73,29 @@ func BuiltinTools(dir string, names []string) ([]Tool, error) {
 		case "grep":
 			t, err = NewTool("grep", "Searches the files of the working directory for a regular expression (Go syntax), and gives path:line: text for each match.", w.grep)
 		case "bash":
-			t, err = NewTool("bash", "Runs a command with sh -c in the working directory and gives its output and exit code. Two minutes at most unless timeout_seconds says otherwise (ten at most).", w.bash)
+			t, err = NewTool("bash", "Runs a command with sh -c in the working directory and gives its output and exit code. Two minutes at most unless timeout_seconds says otherwise (ten at most). With background, starts it and answers at once with a job id, for a server or a long build: job_output reads what it wrote, job_kill stops it, and you are told when it ends.", func(ctx context.Context, a bashArgs) (string, error) {
+				if a.Background {
+					return w.background(js, a)
+				}
+				return w.bash(ctx, a)
+			})
+			if err == nil {
+				var more []Tool
+				if more, err = js.tools(); err == nil {
+					tools = append(tools, t)
+					t = Tool{}
+					tools = append(tools, more...)
+				}
+			}
 		default:
 			return nil, fmt.Errorf("agentkit: no built-in tool %q (there are %s)", name, strings.Join(Builtins(), ", "))
 		}
 		if err != nil {
 			return nil, err
 		}
-		tools = append(tools, t)
+		if t.Name != "" {
+			tools = append(tools, t)
+		}
 	}
 	return tools, nil
 }
@@ -359,8 +384,45 @@ func (w workdir) grep(ctx context.Context, a grepArgs) (string, error) {
 }
 
 type bashArgs struct {
-	Command        string `json:"command" jsonschema:"the command, run with sh -c"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"how long it may run, 120 by default, 600 at most"`
+	Command        string    `json:"command" jsonschema:"the command, run with sh -c"`
+	TimeoutSeconds int       `json:"timeout_seconds,omitempty" jsonschema:"how long it may run, 120 by default, 600 at most; not for a background job"`
+	Background     looseBool `json:"background,omitempty" jsonschema:"start it and answer at once with a job id, without waiting for its end"`
+}
+
+// looseBool is a bool that also reads "true" and "false" as strings, as
+// small models often write them.
+type looseBool bool
+
+func (b *looseBool) UnmarshalJSON(raw []byte) error {
+	var v bool
+	if err := json.Unmarshal(raw, &v); err == nil {
+		*b = looseBool(v)
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return fmt.Errorf("expected true or false, got %s", raw)
+	}
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true":
+		*b = true
+	case "false", "":
+		*b = false
+	default:
+		return fmt.Errorf("expected true or false, got %q", s)
+	}
+	return nil
+}
+
+func (w workdir) background(js *jobs, a bashArgs) (string, error) {
+	if strings.TrimSpace(a.Command) == "" {
+		return "", errors.New("no command")
+	}
+	j, err := js.start(string(w), a.Command)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("started job %d; job_output %d reads what it writes, and you will be told when it ends", j.id, j.id), nil
 }
 
 func (w workdir) bash(ctx context.Context, a bashArgs) (string, error) {

@@ -101,6 +101,7 @@ type Agent struct {
 	remote        map[string]bool
 	manager       *mcp.Manager
 	subs          []*Agent
+	jobs          *jobs // bash's background jobs, nil without built-ins
 	maxSteps      int
 	maxToolResult int
 }
@@ -135,12 +136,14 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 		provider = p
 	}
 	tools := cfg.Tools
+	var js *jobs
 	if len(cfg.Builtins) > 0 {
 		dir := cfg.Workdir
 		if dir == "" {
 			dir = "."
 		}
-		builtins, err := BuiltinTools(dir, cfg.Builtins)
+		js = newJobs(true)
+		builtins, err := builtinTools(dir, cfg.Builtins, js)
 		if err != nil {
 			return nil, err
 		}
@@ -166,6 +169,7 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 		tools = append(tools, sub.AsTool(sa.Name, sa.Description, sa.Config.System, sa.Hooks))
 	}
 	a := &Agent{
+		jobs:          js,
 		subs:          subs,
 		system:        cfg.System,
 		provider:      provider,
@@ -243,8 +247,23 @@ func (a *Agent) Tools() []string {
 // System returns Config.System.
 func (a *Agent) System() string { return a.system }
 
-// Close disconnects MCP servers, its own and its sub-agents'.
+// Notifications gives what the agent's tools have to say outside a turn:
+// the end of a background job of bash, with its last output, as a message
+// for the model. Pass it to Conversation.Queue, or Send it when no turn
+// runs. The channel is never closed; nil without built-in tools.
+func (a *Agent) Notifications() <-chan string {
+	if a.jobs == nil {
+		return nil
+	}
+	return a.jobs.notify
+}
+
+// Close kills the background jobs of bash still running and disconnects
+// MCP servers, its own and its sub-agents'.
 func (a *Agent) Close() error {
+	if a.jobs != nil {
+		a.jobs.closeAll()
+	}
 	var errs []error
 	for _, s := range a.subs {
 		errs = append(errs, s.Close())

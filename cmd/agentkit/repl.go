@@ -97,9 +97,24 @@ func (r *repl) command(line string) (quit bool) {
 			fmt.Fprintln(r.errOut, strings.Join(tools, "\n"))
 		}
 	default:
-		r.send(line)
+		r.send(r.withNotices(line))
 	}
 	return false
+}
+
+// withNotices puts before line the notices of the agent's tools that came
+// since the last turn, background jobs that ended.
+func (r *repl) withNotices(line string) string {
+	var parts []string
+	for {
+		select {
+		case n := <-r.agent.Notifications():
+			fmt.Fprintln(r.errOut, strings.SplitN(n, "\n", 2)[0])
+			parts = append(parts, n)
+		default:
+			return strings.Join(append(parts, line), "\n\n")
+		}
+	}
 }
 
 // keep saves the history, if there is somewhere to, and says whether the

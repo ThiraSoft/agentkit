@@ -19,6 +19,9 @@ import (
 	"golang.org/x/term"
 )
 
+// noticePrefix opens the notice of a background job's end.
+const noticePrefix = "[background job "
+
 const ttyHelp = "while the agent works, Enter queues a message, Alt-Enter sends it now, Ctrl-C cuts the turn"
 
 // screen is the terminal: the rows above the last scroll, the last holds
@@ -231,6 +234,19 @@ func (k *keys) feed(b []byte, s *screen) []key {
 	return out
 }
 
+// echo shows the messages sent to the model: what was typed in bold, the
+// notice of a background job by its first line, dim.
+func echo(s *screen, text string) {
+	for _, part := range strings.Split(text, "\n\n") {
+		if strings.HasPrefix(part, noticePrefix) {
+			first, _, _ := strings.Cut(part, "\n")
+			s.say("\x1b[2m" + first + "\x1b[0m")
+			continue
+		}
+		s.say("\x1b[1m> " + part + "\x1b[0m")
+	}
+}
+
 // giveBack puts the messages left before the line being typed.
 func giveBack(left []string, line []rune) []rune {
 	if len(line) > 0 {
@@ -294,16 +310,14 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 	// The turn tells, from its goroutine, that it sent what it took.
 	sent := make(chan struct{}, 1)
 	r.onQueued = func(text string) {
-		for _, l := range strings.Split(text, "\n\n") {
-			s.say("\x1b[1m> " + l + "\x1b[0m")
-		}
+		echo(s, text)
 		select {
 		case sent <- struct{}{}:
 		default:
 		}
 	}
 	start := func(text string) {
-		s.say("\x1b[1m> " + text + "\x1b[0m")
+		echo(s, text)
 		ctx, c := context.WithCancel(context.Background())
 		cancel = c
 		r.turnCtx = func() (context.Context, context.CancelFunc) { return ctx, c }
@@ -381,6 +395,16 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 					}
 				}
 			}
+		case note := <-r.agent.Notifications():
+			switch {
+			case done == nil:
+				start(note)
+			case r.conv.Queue(note):
+				queued++
+			default:
+				pending = append(pending, note)
+			}
+			showQueue()
 		case <-sent:
 			queued = 0
 			showQueue()

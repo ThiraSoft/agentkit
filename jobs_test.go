@@ -1,0 +1,104 @@
+//go:build unix
+
+package agentkit
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func jobAgent(t *testing.T) (*Agent, map[string]Tool) {
+	t.Helper()
+	a, err := New(context.Background(), Config{ProviderImpl: &fakeProvider{}, Builtins: []string{"bash"}, Workdir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	return a, a.local
+}
+
+func runTool(t *testing.T, tool Tool, args string) string {
+	t.Helper()
+	out, err := tool.Run(context.Background(), json.RawMessage(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestBackgroundJobEndsWithANotice(t *testing.T) {
+	a, tools := jobAgent(t)
+	out := runTool(t, tools["bash"], `{"command": "echo hello; sleep 0.2; echo bye; exit 3", "background": true}`)
+	if !strings.HasPrefix(out, "started job 1") {
+		t.Fatalf("bash gave %q", out)
+	}
+	if got := runTool(t, tools["job_list"], `{}`); !strings.Contains(got, "1\trunning\techo hello") {
+		t.Errorf("job_list gave %q", got)
+	}
+	select {
+	case msg := <-a.Notifications():
+		if !strings.Contains(msg, "job 1 ended, exit code 3") || !strings.Contains(msg, "hello\nbye") {
+			t.Errorf("notice %q", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no notice")
+	}
+	if got := runTool(t, tools["job_output"], `{"id": 1}`); !strings.Contains(got, "exit code 3") || !strings.Contains(got, "bye") {
+		t.Errorf("job_output gave %q", got)
+	}
+	if _, err := tools["job_output"].Run(context.Background(), json.RawMessage(`{"id": 9}`)); err == nil {
+		t.Error("job 9 was found")
+	}
+}
+
+func TestJobKillStopsTheGroup(t *testing.T) {
+	_, tools := jobAgent(t)
+	runTool(t, tools["bash"], `{"command": "sleep 30 & sleep 30", "background": true}`)
+	start := time.Now()
+	if got := runTool(t, tools["job_kill"], `{"id": 1}`); got != "job 1 stopped" {
+		t.Errorf("job_kill gave %q", got)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Error("job_kill waited for the job")
+	}
+	if got := runTool(t, tools["job_output"], `{"id": 1}`); !strings.Contains(got, "killed") {
+		t.Errorf("job_output gave %q", got)
+	}
+}
+
+func TestCloseKillsTheJobs(t *testing.T) {
+	a, tools := jobAgent(t)
+	runTool(t, tools["bash"], `{"command": "sleep 30", "background": true}`)
+	start := time.Now()
+	a.Close()
+	if time.Since(start) > 5*time.Second {
+		t.Error("Close waited for the job")
+	}
+	if _, err := tools["bash"].Run(context.Background(), json.RawMessage(`{"command": "true", "background": true}`)); err == nil {
+		t.Error("a job started after Close")
+	}
+}
+
+func TestTailKeepsTheEnd(t *testing.T) {
+	var tl tail
+	for i := 0; i < 3000; i++ {
+		tl.Write([]byte(strings.Repeat("x", 999) + "\n"))
+	}
+	got := tl.last(jobShow)
+	if !strings.HasPrefix(got, "[") || len(got) > jobShow+40 || !strings.HasSuffix(got, "x\n") {
+		t.Errorf("last gave %d bytes, starting %q", len(got), got[:40])
+	}
+}
+
+func TestBackgroundTakesAStringBool(t *testing.T) {
+	_, tools := jobAgent(t)
+	if got := runTool(t, tools["bash"], `{"command": "true", "background": "true"}`); !strings.HasPrefix(got, "started job 1") {
+		t.Errorf("bash gave %q", got)
+	}
+	if got := runTool(t, tools["bash"], `{"command": "echo hi", "background": "false"}`); !strings.Contains(got, "hi") {
+		t.Errorf("bash gave %q", got)
+	}
+}

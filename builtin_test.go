@@ -33,7 +33,7 @@ func TestBuiltinsAreOffByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(a.Tools(), ","); got != "read_file,bash" {
+	if got := strings.Join(a.Tools(), ","); got != "read_file,bash,job_output,job_kill,job_list" {
 		t.Fatalf("tools %s", got)
 	}
 	if _, err := New(context.Background(), Config{ProviderImpl: &fakeProvider{}, Builtins: []string{"rm"}}); err == nil {
