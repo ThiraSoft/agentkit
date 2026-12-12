@@ -24,8 +24,17 @@ type repl struct {
 	errOut  io.Writer
 	usage   llm.Usage
 	turnCtx func() (context.Context, context.CancelFunc)
-	// save, when set, keeps the history after each turn and each /reset.
-	save func() error
+	// sess, when set, keeps the history as it grows and after each /reset;
+	// mustSave makes a failure to keep it a failed turn (a file given with
+	// -session), else it is only reported. pid, when set, is announced in
+	// the agentkit directory along with the session.
+	sess     *session
+	mustSave bool
+	pid      int
+	// status, when set, gets the Program Status Protocol reports (OSC
+	// 7501) that tell a terminal what agentkit is doing.
+	status io.Writer
+	tokens string // the size of the conversation, for the reports
 	// final prints on out only the last message of the turn, the answer,
 	// and what came before it nowhere: what -p does. verbose sends that to
 	// errOut instead.
@@ -40,6 +49,7 @@ type repl struct {
 func (r *repl) run(in io.Reader) error {
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	r.report("idle", "", "")
 	for {
 		fmt.Fprint(r.out, "> ")
 		if !sc.Scan() {
@@ -56,7 +66,11 @@ func (r *repl) run(in io.Reader) error {
 		case "/reset":
 			r.conv.Reset()
 			r.usage = llm.Usage{}
-			r.keep()
+			if r.sess != nil {
+				r.sess.reset()
+				r.announce()
+			}
+			r.keep(r.conv.Messages())
 			fmt.Fprintln(r.errOut, "(history cleared)")
 		case "/usage":
 			u := r.usage
@@ -75,16 +89,27 @@ func (r *repl) run(in io.Reader) error {
 	}
 }
 
-// keep saves the history, if there is somewhere to.
-func (r *repl) keep() bool {
-	if r.save == nil {
+// keep saves the history, if there is somewhere to, and says whether the
+// turn may still count as done.
+func (r *repl) keep(msgs []llm.Message) bool {
+	if r.sess == nil {
 		return true
 	}
-	if err := r.save(); err != nil {
+	if err := r.sess.save(msgs); err != nil {
 		fmt.Fprintf(r.errOut, "session not saved: %v\n", err)
-		return false
+		return !r.mustSave
 	}
 	return true
+}
+
+// announce writes the pid file naming the session, if there is a pid.
+func (r *repl) announce() {
+	if r.sess == nil || r.pid == 0 {
+		return
+	}
+	if err := r.sess.announce(r.pid); err != nil {
+		fmt.Fprintf(r.errOut, "session not announced: %v\n", err)
+	}
 }
 
 // send runs one turn and tells how it ended, and whether it went to the end.
@@ -111,6 +136,24 @@ func (r *repl) send(text string) bool {
 			fmt.Fprintf(trace, "[%s: %d bytes]\n", res.Name, len(res.Content))
 		},
 	}
+	// Each model call starts with the history so far: what the turn added
+	// (the message, the tool calls and their results) is saved then, for a
+	// terminal to show it while the turn goes on.
+	hooks.Prepare = func(msgs []llm.Message) []llm.Message {
+		if r.sess != nil {
+			r.sess.save(msgs) // a failure is told at the end of the turn
+		}
+		if t := tokensMsg(msgs); t != "" {
+			r.tokens = t
+		}
+		r.report("working", "", "")
+		return msgs
+	}
+	onCall := hooks.OnToolCall
+	hooks.OnToolCall = func(c agentkit.ToolCall) {
+		r.report("working", "", c.Name)
+		onCall(c)
+	}
 	var ct *compactTrace
 	if r.compact && trace != io.Discard {
 		ct = &compactTrace{w: trace, tty: r.tty}
@@ -118,7 +161,10 @@ func (r *repl) send(text string) bool {
 			ct.text()
 			fmt.Fprint(stream, chunk)
 		}
-		hooks.OnToolCall = func(agentkit.ToolCall) { ct.call() }
+		hooks.OnToolCall = func(c agentkit.ToolCall) {
+			r.report("working", "", c.Name)
+			ct.call()
+		}
 		hooks.OnToolResult = func(res agentkit.ToolResult) { ct.result(res.Err != "") }
 		ct.start()
 	}
@@ -143,14 +189,17 @@ func (r *repl) send(text string) bool {
 		u := r.usage
 		fmt.Fprintf(r.errOut, "(%d steps, input %d, output %d)\n", turn.Steps, u.InputTokens, u.OutputTokens)
 	}
-	saved := r.keep()
+	saved := r.keep(r.conv.Messages())
 	switch {
 	case turn.Interrupted:
+		r.report("idle", "", "")
 		fmt.Fprintln(r.errOut, "(interrupted)")
 		return false
 	case err != nil:
+		r.report("error", "", err.Error())
 		fmt.Fprintf(r.errOut, "error: %v\n", err)
 		return false
 	}
+	r.report("done", "", "")
 	return saved
 }

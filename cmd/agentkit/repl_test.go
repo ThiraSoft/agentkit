@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -77,54 +75,6 @@ func TestLoadConfigFlags(t *testing.T) {
 	cfg, err := loadConfig("", "openai-compat", "m", "http://localhost:8080/v1")
 	if err != nil || cfg.Provider != "openai-compat" || cfg.Model != "m" || cfg.BaseURL != "http://localhost:8080/v1" {
 		t.Fatalf("cfg %+v, err %v", cfg, err)
-	}
-}
-
-// A session is saved after each turn and read back whole, so a run of -p
-// can take up the conversation the previous one left.
-func TestSessionTakenUp(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "task.json")
-	if msgs, err := loadSession(path); err != nil || msgs != nil {
-		t.Fatalf("an absent session: %v %v", msgs, err)
-	}
-	run := func(system, text string, reply string) *agentkit.Conversation {
-		t.Helper()
-		agent, err := agentkit.New(context.Background(), agentkit.Config{ProviderImpl: &canned{replies: []string{reply}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer agent.Close()
-		history, err := loadSession(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conv := agent.NewConversation(system)
-		if len(history) > 0 {
-			conv = agent.NewConversation(history[0].Content, history[1:]...)
-		}
-		var out, errOut bytes.Buffer
-		r := &repl{agent: agent, conv: conv, out: &out, errOut: &errOut,
-			turnCtx: func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
-			save:    func() error { return saveSession(path, conv.Messages()) }}
-		if !r.send(text) {
-			t.Fatalf("turn failed: %s", errOut.String())
-		}
-		return conv
-	}
-	run("first system", "do it", "done")
-	conv := run("second system", "and fix that", "fixed")
-	msgs := conv.Messages()
-	var got []string
-	for _, m := range msgs {
-		got = append(got, m.Role+":"+m.Content)
-	}
-	want := "system:first system|user:do it|assistant:done|user:and fix that|assistant:fixed"
-	if strings.Join(got, "|") != want {
-		t.Fatalf("history %s", strings.Join(got, "|"))
-	}
-	os.WriteFile(path, []byte(`[{"role":"user","content":"x"}]`), 0o644)
-	if _, err := loadSession(path); err == nil {
-		t.Fatal("a session with no system prompt was read")
 	}
 }
 

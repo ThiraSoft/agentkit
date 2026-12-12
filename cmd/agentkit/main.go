@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -26,8 +27,12 @@ Ctrl-C cuts the answer under way, and leaves at the prompt.
 
 With -p, send one message, print the answer and leave: stdout gets the last
 message alone, stderr the errors, and -v shows there what came before. The
-exit code is 1 when the turn failed or was cut. With -session, the conversation is read
-from the file if it exists and written back after each turn.
+exit code is 1 when the turn failed or was cut.
+
+The conversation is kept as it goes, one JSON line per message, in a file
+under ~/.agentkit/projects ($AGENTKIT_HOME), or in the file -session names;
+-continue takes up the last one of the working directory, -resume <id> the
+one of that id, and -session the file's if it exists.
 
 `
 
@@ -38,7 +43,9 @@ func main() {
 	baseURL := flag.String("base-url", "", "without -config: the provider's base URL")
 	system := flag.String("system", "", "the system prompt, else the config's, else a helpful assistant's")
 	prompt := flag.String("p", "", "send this message, print the answer and leave; - reads it from stdin")
-	session := flag.String("session", "", "a JSON file the conversation is read from and written to")
+	session := flag.String("session", "", "a JSON lines file the conversation is read from and written to")
+	cont := flag.Bool("continue", false, "take up the last conversation of the working directory")
+	resume := flag.String("resume", "", "take up the conversation of this session id")
 	verbose := flag.Bool("v", false, "with -p, show on stderr what the model writes on the way and its tool calls")
 	compact := flag.Bool("compact", false, "show the tool calls as one line counting them, not one line each; the session file keeps the detail")
 	workdir := flag.String("workdir", "", "the directory the built-in tools work in, instead of the config's")
@@ -60,12 +67,14 @@ func main() {
 	if *workdir != "" {
 		cfg.Workdir = *workdir
 	}
-	var history []llm.Message
-	if *session != "" {
-		if history, err = loadSession(*session); err != nil {
-			fmt.Fprintln(os.Stderr, "agentkit:", err)
-			os.Exit(2)
-		}
+	if n := btoi(*session != "") + btoi(*cont) + btoi(*resume != ""); n > 1 {
+		fmt.Fprintln(os.Stderr, "agentkit: -session, -continue and -resume exclude each other")
+		os.Exit(2)
+	}
+	sess, history, err := startSession(cfg.Workdir, *session, *cont, *resume)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agentkit:", err)
+		os.Exit(2)
 	}
 	message := *prompt
 	if message == "-" {
@@ -87,6 +96,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	// leave ends the process: the terminal's status record and the pid
+	// file go with it.
+	var r *repl
+	leave := func(code int) {
+		agent.Close()
+		if r != nil {
+			r.clearStatus()
+		}
+		if sess != nil {
+			os.Remove(sess.pidFile(os.Getpid()))
+		}
+		os.Exit(code)
+	}
+
 	// Ctrl-C cuts the turn under way, or leaves when there is none.
 	var mu sync.Mutex
 	var cancelTurn context.CancelFunc
@@ -99,8 +122,7 @@ func main() {
 			mu.Unlock()
 			if cancel == nil {
 				fmt.Println()
-				agent.Close()
-				os.Exit(0)
+				leave(0)
 			}
 			cancel()
 		}
@@ -113,7 +135,7 @@ func main() {
 	} else {
 		conv = agent.NewConversation(systemPrompt(*system, agent.System()))
 	}
-	r := &repl{
+	r = &repl{
 		agent:   agent,
 		conv:    conv,
 		out:     os.Stdout,
@@ -133,24 +155,54 @@ func main() {
 			}
 		},
 	}
-	if *session != "" {
-		r.save = func() error { return saveSession(*session, conv.Messages()) }
+	if sess != nil {
+		r.sess, r.mustSave, r.pid = sess, *session != "", os.Getpid()
+		r.announce()
+	}
+	if r.tty {
+		r.status = os.Stderr
 	}
 	if *prompt != "" {
 		r.final, r.verbose = true, *verbose
-		ok := r.send(message)
-		agent.Close()
-		if !ok {
-			os.Exit(1)
+		if !r.send(message) {
+			leave(1)
 		}
-		return
+		leave(0)
 	}
-	err = r.run(os.Stdin)
-	agent.Close()
-	if err != nil {
+	if err := r.run(os.Stdin); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		leave(1)
 	}
+	leave(0)
+}
+
+// startSession opens the session the flags name, in the working directory
+// workdir (the process's if empty). Without -session, a session that cannot
+// be opened under the agentkit directory is no reason not to run: there is
+// none then, and the history is empty.
+func startSession(workdir, path string, cont bool, resume string) (*session, []llm.Message, error) {
+	cwd := workdir
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	if abs, err := filepath.Abs(cwd); err == nil {
+		cwd = abs
+	}
+	home, err := agentkitHome()
+	if err != nil {
+		if path != "" || cont || resume != "" {
+			return nil, nil, err
+		}
+		return nil, nil, nil
+	}
+	return openSession(home, cwd, path, cont, resume)
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // systemPrompt is the flag's prompt, else the config's, else a default.

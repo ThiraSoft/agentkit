@@ -299,14 +299,27 @@ Each release on GitHub carries the binaries.
 `-p` sends one message and leaves: stdout gets the last message alone, so a
 script or another agent reads the answer and nothing else, and stderr the
 errors; `-v` shows there what the model wrote on the way and its tool calls. The exit code is 1 when
-the turn failed. `-session file` reads the conversation from the file if it
-exists and writes it back after each turn, to take a task up again;
-`-workdir` overrides the config's.
+the turn failed. `-workdir` overrides the config's.
+
+The conversation is kept as it goes, one JSON line per message appended, in
+`~/.agentkit/projects/<working directory>/<session id>.jsonl` (`$AGENTKIT_HOME`
+moves `~/.agentkit`). `-continue` takes up the last conversation of the working
+directory, `-resume <id>` the one of that id, and `-session file` keeps it in
+that file instead, taken up if it exists:
 
 ```sh
-agentkit -config examples/implementer.json -workdir . -session task.json -p "Add a --json flag to cmd/list."
-agentkit -config examples/implementer.json -workdir . -session task.json -p "The test fails on Windows paths, fix that."
+agentkit -config examples/implementer.json -workdir . -session task.jsonl -p "Add a --json flag to cmd/list."
+agentkit -config examples/implementer.json -workdir . -session task.jsonl -p "The test fails on Windows paths, fix that."
 ```
+
+The lines follow the shape of Claude Code's transcripts (`type`, `uuid`,
+`message.content` as text and `tool_use` blocks), with the whole message under
+`agentkit`, and while it runs each process names its session in
+`~/.agentkit/sessions/<pid>.json`: a terminal that shows Claude Code's
+conversations, such as neonmux, shows agentkit's the same way. On a terminal,
+agentkit also reports its state through the Program Status Protocol (OSC 7501):
+idle, working with the tool it runs and the size of the conversation, done or
+error.
 
 ## Stability
 
