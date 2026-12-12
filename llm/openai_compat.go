@@ -521,6 +521,7 @@ func (p *openaiCompatProvider) Stream(ctx context.Context, messages []Message, t
 			if p.onReasoning != nil {
 				p.onReasoning(r)
 			}
+			reasoning(ctx, r)
 		}
 
 		if delta.Content != "" {

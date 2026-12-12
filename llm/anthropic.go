@@ -283,6 +283,7 @@ func (p *anthropicProvider) Stream(ctx context.Context, messages []Message, tool
 			} else if event.Delta.Type == "thinking_delta" && thinking != nil {
 				thinking["thinking"] = thinking["thinking"].(string) + event.Delta.Thinking
 				fullMessage.Reasoning += event.Delta.Thinking
+				reasoning(ctx, event.Delta.Thinking)
 			} else if event.Delta.Type == "signature_delta" && thinking != nil {
 				thinking["signature"] = thinking["signature"].(string) + event.Delta.Signature
 			}

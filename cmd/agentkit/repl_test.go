@@ -162,7 +162,7 @@ func TestCompactTrace(t *testing.T) {
 		unwanted []string
 	}{
 		{"log", false, false, []string{"Let me look.", "\n[1 tool call]\n", "Report: done."}, []string{"[look", "⠋", "\r"}},
-		{"terminal", true, false, []string{"⠋ Thinking... 0s\r\033[KLet me look.", "\n\r\033[K[1 tool call]\r\033[K⠋ [1 tool call] · Thinking... 0s\r\033[K[1 tool call]\nReport: done."}, []string{"[look"}},
+		{"terminal", true, false, []string{"⠋ 0s\r\033[KLet me look.", "\n\r\033[K[1 tool call]\r\033[K⠋ [1 tool call] · 0s\r\033[K[1 tool call]\nReport: done."}, []string{"[look"}},
 		{"failed", false, true, []string{"[1 tool call, 1 failed]"}, []string{"failed:"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,6 +210,7 @@ func TestCompactSpinner(t *testing.T) {
 	c := &compactTrace{w: &buf, tty: true, now: func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }}
 	c.start()
 	c.wait()
+	c.reasoning() // the model thinks: the spinner says so
 	mu.Lock()
 	clock = clock.Add(3 * time.Second)
 	mu.Unlock()
@@ -217,7 +218,7 @@ func TestCompactSpinner(t *testing.T) {
 	c.text()
 	got := buf.String()
 	c.done()
-	if !strings.Contains(got, "⠋ Thinking... 0s") || !strings.Contains(got, "Thinking... 3s") || !strings.HasSuffix(got, "\r\033[K") {
+	if !strings.Contains(got, "⠋ 0s") || !strings.Contains(got, "Thinking... 3s") || !strings.HasSuffix(got, "\r\033[K") {
 		t.Fatalf("trace %q", got)
 	}
 	if after := buf.String(); after != got {
@@ -259,10 +260,13 @@ func TestSpinnerWithoutCompact(t *testing.T) {
 		}
 		agent.Close()
 		trace := errOut.String()
+		if strings.Contains(trace, "Thinking") {
+			t.Errorf("tty %v: Thinking shown for a model that does not reason: %q", tty, trace)
+		}
 		if !strings.Contains(trace, "[look {}]") || !strings.Contains(trace, "[look: 4 bytes]") {
 			t.Errorf("tty %v: trace %q lacks the tool lines", tty, trace)
 		}
-		if spin := strings.Contains(trace, "⠋ Thinking... 0s"); spin != tty {
+		if spin := strings.Contains(trace, "⠋ 0s"); spin != tty {
 			t.Errorf("tty %v: spinner %v in %q", tty, spin, trace)
 		}
 		if !strings.Contains(out.String(), "Let me look.") || !strings.Contains(out.String(), "Report: done.") {

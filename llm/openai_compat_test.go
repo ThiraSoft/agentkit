@@ -159,3 +159,26 @@ func TestOpenAICompatStreamError(t *testing.T) {
 		t.Fatalf("content %q, shown %q", msg.Content, shown)
 	}
 }
+
+// The reasoning reaches the function the context carries too, through the
+// retry wrapper NewProvider puts around the provider.
+func TestReasoningThroughContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"salut\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	p, err := NewProvider(Config{Provider: ProviderOpenAICompat, BaseURL: srv.URL + "/v1", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var thought string
+	ctx := WithReasoning(context.Background(), func(s string) { thought += s })
+	if _, err := p.Stream(ctx, []Message{{Role: "user", Content: "hi"}}, nil, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if thought != "hmm" {
+		t.Fatalf("reasoning %q", thought)
+	}
+}

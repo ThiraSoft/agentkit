@@ -22,7 +22,12 @@ var ErrMaxSteps = errors.New("agentkit: maximum number of steps reached")
 // Calling Send or Reset from within a hook of the active turn will deadlock;
 // Messages and SetSystem remain permitted.
 type Hooks struct {
-	OnText       func(chunk string)
+	OnText func(chunk string)
+	// OnReasoning receives what the model thinks before it answers, as it
+	// streams, for the providers that stream it apart from the text
+	// (OpenAI-compatible servers, Anthropic, Ollama). It is not in the
+	// turn's text.
+	OnReasoning  func(chunk string)
 	OnToolCall   func(ToolCall)
 	OnToolResult func(ToolResult)
 	// OnStepEnd: the model finished a message requesting tool calls.
@@ -150,7 +155,7 @@ func (c *Conversation) loop(ctx context.Context, h Hooks, start int) (Turn, erro
 		if h.Prepare != nil {
 			req = h.Prepare(req)
 		}
-		resp, err := a.provider.Stream(ctx, req, a.defs, func(chunk string) error {
+		resp, err := a.provider.Stream(llm.WithReasoning(ctx, h.OnReasoning), req, a.defs, func(chunk string) error {
 			if h.OnText != nil {
 				h.OnText(chunk)
 			}

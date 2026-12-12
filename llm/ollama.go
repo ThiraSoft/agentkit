@@ -250,6 +250,7 @@ func (p *ollamaProvider) Stream(ctx context.Context, messages []Message, tools [
 		}
 
 		fullMessage.Reasoning += chunk.Message.Thinking
+		reasoning(ctx, chunk.Message.Thinking)
 		if chunk.Message.Content != "" {
 			fullMessage.Content += chunk.Message.Content
 			if onChunk != nil {

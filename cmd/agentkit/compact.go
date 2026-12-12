@@ -34,6 +34,7 @@ type compactTrace struct {
 	calls, failed int
 	counting      bool      // the counter line is the last thing written
 	waiting       bool      // the spinner is drawn, the model has not answered yet
+	thinking      bool      // the model streams its reasoning during this wait
 	since         time.Time // when the wait began
 	frame         int
 	stop          chan struct{} // closes the spinner's goroutine
@@ -100,8 +101,22 @@ func (c *compactTrace) wait() {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.waiting, c.since, c.frame = true, c.now(), 0
+	c.waiting, c.thinking, c.since, c.frame = true, false, c.now(), 0
 	c.redraw()
+}
+
+// reasoning says the model streams what it thinks: the spinner says
+// "Thinking" from then on, until the wait ends.
+func (c *compactTrace) reasoning() {
+	if !c.tty {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.waiting && !c.thinking {
+		c.thinking = true
+		c.redraw()
+	}
 }
 
 // answered takes the spinner off, the counter left as it was. Called with
@@ -169,7 +184,10 @@ func (c *compactTrace) redraw() {
 	}
 	if c.waiting {
 		frame := spinFrames[c.frame%len(spinFrames)]
-		waited := fmt.Sprintf("Thinking... %ds", int(c.now().Sub(c.since).Seconds()))
+		waited := fmt.Sprintf("%ds", int(c.now().Sub(c.since).Seconds()))
+		if c.thinking {
+			waited = "Thinking... " + waited
+		}
 		if line == "" {
 			line = frame + " " + waited
 		} else {

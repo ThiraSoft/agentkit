@@ -164,6 +164,7 @@ func (r *repl) send(text string) bool {
 			ct.text()
 			fmt.Fprint(stream, chunk)
 		}
+		hooks.OnReasoning = func(string) { ct.reasoning() }
 		hooks.OnToolCall = func(c agentkit.ToolCall) {
 			r.report("working", "", c.Name)
 			if ct.lines {
