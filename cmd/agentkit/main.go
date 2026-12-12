@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/ThiraSoft/agentkit"
 	"github.com/ThiraSoft/agentkit/llm"
@@ -115,6 +116,19 @@ func main() {
 	var cancelTurn context.CancelFunc
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
+	// A closed terminal (SIGHUP) or a kill (SIGTERM) leaves too, with the
+	// pid file taken away: left behind, it would name the session of
+	// whatever process gets that pid next.
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP, syscall.SIGTERM)
+	go func() {
+		sig := <-hangups
+		code := 128 + int(sig.(syscall.Signal))
+		if sess != nil {
+			os.Remove(sess.pidFile(os.Getpid()))
+		}
+		os.Exit(code)
+	}()
 	go func() {
 		for range interrupts {
 			mu.Lock()
