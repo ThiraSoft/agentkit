@@ -8,7 +8,8 @@ import (
 
 // SubAgent is an agent that another one calls as a tool: Name and
 // Description are what the calling model sees, Config builds the agent.
-// See Agent.AsTool.
+// A Config without Workdir takes its parent's, so that its built-in tools
+// work in the same directory. See Agent.AsTool.
 type SubAgent struct {
 	Name        string
 	Description string

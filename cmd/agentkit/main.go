@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/ThiraSoft/agentkit"
 	"github.com/ThiraSoft/agentkit/llm"
@@ -167,6 +168,17 @@ func main() {
 		sig := <-hangups
 		code := 128 + int(sig.(syscall.Signal))
 		untty()
+		// The background jobs are in groups of their own, out of the
+		// signal's reach: Close kills them, given a few seconds.
+		closed := make(chan struct{})
+		go func() {
+			agent.Close()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+		}
 		if sess != nil {
 			os.Remove(sess.pidFile(os.Getpid()))
 		}

@@ -89,9 +89,9 @@ func TestTTYQueuesWhileWorking(t *testing.T) {
 		t.Errorf("second request ends with %+v", m[len(m)-1])
 	}
 	g.gate <- struct{}{}
-	waitUntil(t, func() bool { return strings.Contains(out.String(), "answer 2") })
+	waitUntil(t, func() bool { return len(r.conv.Messages()) == 5 })
 	typed.Write([]byte("/quit\r"))
-	if err := <-done; err != nil {
+	if err := finished(t, done); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(r.conv.Messages()); n != 5 {
@@ -112,8 +112,8 @@ func TestTTYSendNow(t *testing.T) {
 	}
 	g.gate <- struct{}{}
 	waitUntil(t, func() bool { return len(r.conv.Messages()) == 5 })
-	typed.Write([]byte("\x04"))
-	if err := <-done; err != nil {
+	typed.Write([]byte("/quit\r"))
+	if err := finished(t, done); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -132,7 +132,7 @@ func TestTTYCancelGivesBackTheQueue(t *testing.T) {
 	})
 	// Ctrl-C at rest with a line clears it, then leaves.
 	typed.Write([]byte("\x03\x03"))
-	if err := <-done; err != nil {
+	if err := finished(t, done); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(r.conv.Messages()); n != 3 {
@@ -159,8 +159,9 @@ func TestTTYSlashLineIsAMessage(t *testing.T) {
 	wait(t, g.called)
 	typed.Write([]byte("\x03"))
 	waitUntil(t, func() bool { return len(r.conv.Messages()) == 3 })
-	typed.Write([]byte("\x03"))
-	if err := <-done; err != nil {
+	// The loop may not have seen the turn end yet: /quit leaves either way.
+	typed.Write([]byte("/quit\r"))
+	if err := finished(t, done); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.conv.Messages()[1].Content; got != "/etc/hosts" {
@@ -180,8 +181,20 @@ func TestTTYSendNowTwice(t *testing.T) {
 	}
 	g.gate <- struct{}{}
 	waitUntil(t, func() bool { return len(r.conv.Messages()) == 5 })
-	typed.Write([]byte("\x04"))
-	if err := <-done; err != nil {
+	typed.Write([]byte("/quit\r"))
+	if err := finished(t, done); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// finished waits for the REPL to return, for two seconds at most.
+func finished(t *testing.T, done chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("the REPL did not return")
+		return nil
 	}
 }

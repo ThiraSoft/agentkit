@@ -160,6 +160,9 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 			closeSubs()
 			return nil, errors.New("agentkit: a sub-agent has no name")
 		}
+		if sa.Config.Workdir == "" {
+			sa.Config.Workdir = cfg.Workdir
+		}
 		sub, err := New(ctx, sa.Config)
 		if err != nil {
 			closeSubs()

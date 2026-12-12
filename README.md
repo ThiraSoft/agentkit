@@ -176,6 +176,7 @@ agent, err := agentkit.New(ctx, agentkit.Config{
 ```
 
 A config file names them under `agents`, each in its own file (see below).
+A sub-agent without a `Workdir` works in its parent's.
 A sub-agent that reaches `MaxSteps` gives what it wrote with a note that it
 stopped, rather than an error.
 

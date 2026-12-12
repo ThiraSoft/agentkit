@@ -2,6 +2,8 @@ package agentkit
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,5 +71,20 @@ func TestSubAgentErrorsAreNamed(t *testing.T) {
 	}}})
 	if err == nil {
 		t.Error("a sub-agent without a name was accepted")
+	}
+}
+
+func TestSubAgentTakesItsParentsWorkdir(t *testing.T) {
+	dir := t.TempDir()
+	a := newTestAgent(t, &fakeProvider{}, Config{Workdir: dir, SubAgents: []SubAgent{{
+		Name: "coder", Config: Config{ProviderImpl: &fakeProvider{}, Builtins: []string{"list_dir"}},
+	}}})
+	if got := a.subs[0].local["list_dir"]; got.Run == nil {
+		t.Fatal("the sub-agent has no list_dir")
+	}
+	os.WriteFile(filepath.Join(dir, "marker.txt"), nil, 0o600)
+	out, err := a.subs[0].local["list_dir"].Run(context.Background(), []byte(`{}`))
+	if err != nil || !strings.Contains(out, "marker.txt") {
+		t.Errorf("list_dir gave %q, %v", out, err)
 	}
 }
