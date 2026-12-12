@@ -23,6 +23,7 @@ var version = "dev"
 
 const usageText = `usage: agentkit [flags]
        agentkit init [-provider p] [name]   writes a new agent's config, <name>.md
+       agentkit mcp -config file [flags]    serves the agent as an MCP tool
 
 Talk with a model and its tools, one line at a time. ` + help + `.
 Ctrl-C cuts the answer under way, and leaves at the prompt.
@@ -43,6 +44,19 @@ func main() {
 		if err := runInit(os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			if !errors.Is(err, flag.ErrHelp) {
 				fmt.Fprintln(os.Stderr, "agentkit:", err)
+			}
+			os.Exit(2)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		if err := runMCP(os.Args[2:], os.Stderr); err != nil {
+			if !errors.Is(err, flag.ErrHelp) {
+				if msg := err.Error(); strings.HasPrefix(msg, "agentkit: ") {
+					fmt.Fprintln(os.Stderr, msg)
+				} else {
+					fmt.Fprintln(os.Stderr, "agentkit:", msg)
+				}
 			}
 			os.Exit(2)
 		}
