@@ -43,6 +43,10 @@ type repl struct {
 	// (-compact); tty says the trace goes to a terminal, where the line is
 	// rewritten in place.
 	compact, tty bool
+	// onQueued, when set, is told of each queued message as it goes to
+	// the model; unsent gets what the last turn took and did not send.
+	onQueued func(text string)
+	unsent   []string
 }
 
 // run reads in until it ends or a line says /quit.
@@ -57,36 +61,45 @@ func (r *repl) run(in io.Reader) error {
 			return sc.Err()
 		}
 		line := strings.TrimSpace(sc.Text())
-		switch line {
-		case "":
-		case "/quit", "/exit":
+		if quit := r.command(line); quit {
 			return nil
-		case "/help":
-			fmt.Fprintln(r.errOut, help)
-		case "/reset":
-			r.conv.Reset()
-			r.usage = llm.Usage{}
-			if r.sess != nil {
-				r.sess.reset()
-				r.announce()
-			}
-			r.keep(r.conv.Messages())
-			fmt.Fprintln(r.errOut, "(history cleared)")
-		case "/usage":
-			u := r.usage
-			fmt.Fprintf(r.errOut, "input %d, output %d, cache read %d, cache write %d\n",
-				u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens)
-		case "/tools":
-			tools := r.agent.Tools()
-			if len(tools) == 0 {
-				fmt.Fprintln(r.errOut, "(no tools)")
-			} else {
-				fmt.Fprintln(r.errOut, strings.Join(tools, "\n"))
-			}
-		default:
-			r.send(line)
 		}
 	}
+}
+
+// command does what line says, a slash command or a message to send, and
+// tells whether it says to leave.
+func (r *repl) command(line string) (quit bool) {
+	switch line {
+	case "":
+	case "/quit", "/exit":
+		return true
+	case "/help":
+		fmt.Fprintln(r.errOut, help)
+	case "/reset":
+		r.conv.Reset()
+		r.usage = llm.Usage{}
+		if r.sess != nil {
+			r.sess.reset()
+			r.announce()
+		}
+		r.keep(r.conv.Messages())
+		fmt.Fprintln(r.errOut, "(history cleared)")
+	case "/usage":
+		u := r.usage
+		fmt.Fprintf(r.errOut, "input %d, output %d, cache read %d, cache write %d\n",
+			u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens)
+	case "/tools":
+		tools := r.agent.Tools()
+		if len(tools) == 0 {
+			fmt.Fprintln(r.errOut, "(no tools)")
+		} else {
+			fmt.Fprintln(r.errOut, strings.Join(tools, "\n"))
+		}
+	default:
+		r.send(line)
+	}
+	return false
 }
 
 // keep saves the history, if there is somewhere to, and says whether the
@@ -191,7 +204,9 @@ func (r *repl) send(text string) bool {
 		}
 		ct.start()
 	}
+	hooks.OnQueued = r.onQueued
 	turn, err := r.conv.Send(ctx, text, hooks)
+	r.unsent = turn.Unsent
 	if ct != nil {
 		ct.done()
 	}

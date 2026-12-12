@@ -26,7 +26,8 @@ const usageText = `usage: agentkit [flags]
        agentkit mcp -config file [flags]    serves the agent as an MCP tool
 
 Talk with a model and its tools, one line at a time. ` + help + `.
-Ctrl-C cuts the answer under way, and leaves at the prompt.
+Ctrl-C cuts the answer under way, and leaves at the prompt. On a terminal,
+the line being typed stays at the bottom: ` + ttyHelp + `.
 
 With -p, send one message, print the answer and leave: stdout gets the last
 message alone, stderr the errors, and -v shows there what came before. The
@@ -74,6 +75,7 @@ func main() {
 	verbose := flag.Bool("v", false, "with -p, show on stderr what the model writes on the way and its tool calls")
 	compact := flag.Bool("compact", false, "show the tool calls as one line counting them, not one line each; the session file keeps the detail")
 	workdir := flag.String("workdir", "", "the directory the built-in tools work in, instead of the config's")
+	lineMode := flag.Bool("line", false, "on a terminal, read one line at a time, typing nothing while the agent works, as when stdin is not a terminal")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
 		fmt.Fprint(flag.CommandLine.Output(), usageText)
@@ -129,7 +131,18 @@ func main() {
 	// leave ends the process: the terminal's status record and the pid
 	// file go with it.
 	var r *repl
+	var restoreTerm func() // set while the terminal is raw
+	var termMu sync.Mutex
+	untty := func() {
+		termMu.Lock()
+		defer termMu.Unlock()
+		if restoreTerm != nil {
+			restoreTerm()
+			restoreTerm = nil
+		}
+	}
 	leave := func(code int) {
+		untty()
 		agent.Close()
 		if r != nil {
 			r.clearStatus()
@@ -153,6 +166,7 @@ func main() {
 	go func() {
 		sig := <-hangups
 		code := 128 + int(sig.(syscall.Signal))
+		untty()
 		if sess != nil {
 			os.Remove(sess.pidFile(os.Getpid()))
 		}
@@ -208,6 +222,19 @@ func main() {
 	if *prompt != "" {
 		r.final, r.verbose = true, *verbose
 		if !r.send(message) {
+			leave(1)
+		}
+		leave(0)
+	}
+	if !*lineMode && isTerminal(os.Stdin) && isTerminal(os.Stdout) && os.Getenv("TERM") != "dumb" {
+		err := runTerminal(r, func(restore func()) {
+			termMu.Lock()
+			restoreTerm = restore
+			termMu.Unlock()
+		})
+		untty()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			leave(1)
 		}
 		leave(0)

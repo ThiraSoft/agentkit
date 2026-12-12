@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ThiraSoft/agentkit"
+	"github.com/ThiraSoft/agentkit/llm"
+)
+
+// gated answers each model call with "answer N" once let through, and
+// records what it was sent.
+type gated struct {
+	mu       sync.Mutex
+	requests [][]llm.Message
+	called   chan struct{}
+	gate     chan struct{}
+}
+
+func (g *gated) Stream(ctx context.Context, msgs []llm.Message, _ []llm.Tool, onChunk func(string) error) (*llm.Message, error) {
+	g.mu.Lock()
+	g.requests = append(g.requests, msgs)
+	n := len(g.requests)
+	g.mu.Unlock()
+	g.called <- struct{}{}
+	select {
+	case <-g.gate:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	text := "answer " + string(rune('0'+n))
+	onChunk(text)
+	return &llm.Message{Role: "assistant", Content: text}, nil
+}
+
+func (g *gated) Chat(context.Context, []llm.Message, []llm.Tool) (*llm.Message, error) {
+	return nil, errors.New("not used")
+}
+func (g *gated) Name() string      { return "gated" }
+func (g *gated) ModelName() string { return "gated" }
+
+func (g *gated) last() []llm.Message {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.requests[len(g.requests)-1]
+}
+
+func ttyREPL(t *testing.T) (*gated, *repl, *io.PipeWriter, chan error, *syncBuffer, *screen) {
+	t.Helper()
+	g := &gated{called: make(chan struct{}, 8), gate: make(chan struct{})}
+	agent, err := agentkit.New(context.Background(), agentkit.Config{ProviderImpl: g})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { agent.Close() })
+	out := &syncBuffer{}
+	s := newScreen(out, 24, 80)
+	r := &repl{agent: agent, conv: agent.NewConversation("s"), out: s, errOut: s}
+	in, typed := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- r.runTTY(in, s) }()
+	return g, r, typed, done, out, s
+}
+
+func wait(t *testing.T, c chan struct{}) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
+	}
+}
+
+// What is typed while the agent works goes to its next step.
+func TestTTYQueuesWhileWorking(t *testing.T) {
+	g, r, typed, done, out, _ := ttyREPL(t)
+	typed.Write([]byte("hi\r"))
+	wait(t, g.called)
+	typed.Write([]byte("and this\r"))
+	waitUntil(t, func() bool { return strings.Contains(out.String(), "1 queued") })
+	g.gate <- struct{}{} // answer 1, then the queued message goes on
+	wait(t, g.called)
+	if m := g.last(); m[len(m)-1].Content != "and this" {
+		t.Errorf("second request ends with %+v", m[len(m)-1])
+	}
+	g.gate <- struct{}{}
+	waitUntil(t, func() bool { return strings.Contains(out.String(), "answer 2") })
+	typed.Write([]byte("/quit\r"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := len(r.conv.Messages()); n != 5 {
+		t.Errorf("history has %d messages, want 5", n)
+	}
+}
+
+// Alt-Enter cuts the turn and sends at once.
+func TestTTYSendNow(t *testing.T) {
+	g, r, typed, done, _, _ := ttyREPL(t)
+	typed.Write([]byte("slow\r"))
+	wait(t, g.called)
+	typed.Write([]byte("queued\r"))
+	typed.Write([]byte("urgent\x1b\r"))
+	wait(t, g.called)
+	if m := g.last(); m[len(m)-1].Content != "queued\n\nurgent" {
+		t.Errorf("request ends with %q", m[len(m)-1].Content)
+	}
+	g.gate <- struct{}{}
+	waitUntil(t, func() bool { return len(r.conv.Messages()) == 5 })
+	typed.Write([]byte("\x04"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Ctrl-C cuts the turn and gives back what was queued, to edit.
+func TestTTYCancelGivesBackTheQueue(t *testing.T) {
+	g, r, typed, done, out, s := ttyREPL(t)
+	typed.Write([]byte("slow\r"))
+	wait(t, g.called)
+	typed.Write([]byte("later\r\x03"))
+	// The line reads "later" while it is typed too: the turn must be cut.
+	waitUntil(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return string(s.line) == "later" && strings.Contains(out.String(), "(interrupted)")
+	})
+	// Ctrl-C at rest with a line clears it, then leaves.
+	typed.Write([]byte("\x03\x03"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := len(r.conv.Messages()); n != 3 {
+		t.Errorf("history has %d messages, want 3 (system, slow, …)", n)
+	}
+}
+
+func waitUntil(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
