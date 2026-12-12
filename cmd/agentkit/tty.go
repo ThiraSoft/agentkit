@@ -12,10 +12,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"unicode/utf8"
 
 	"golang.org/x/term"
@@ -441,16 +439,12 @@ func runTerminal(r *repl, setRestore func(func())) error {
 	setRestore(restore)
 	defer restore()
 
-	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
-	go func() {
-		for range winch {
-			if c, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
-				s.resize(h, c)
-			}
+	stop := onResize(func() {
+		if c, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+			s.resize(h, c)
 		}
-	}()
+	})
+	defer stop()
 
 	r.out, r.errOut = s, s
 	if r.status != nil {
