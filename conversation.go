@@ -128,9 +128,10 @@ func (c *Conversation) stopRunning() {
 	}
 }
 
-// Queue gives text to the active turn without interrupting it: it goes
-// into the history as a user message at the turn's next step, after the
-// results of the tools under way, or, if the model is answering, once it
+// Queue gives text to the active turn without interrupting it: it reaches
+// the model at the turn's next step, after the results of the tools under
+// way (in the history, at the end of the last result, introduced as the
+// user's), or, if the model is answering, once it
 // has answered, the turn then going on with it. Messages queued together
 // go in together, as one message.
 //
@@ -147,8 +148,12 @@ func (c *Conversation) Queue(text string) bool {
 	return true
 }
 
+// queuedNote introduces, in a tool result, what the user queued while the
+// tools ran.
+const queuedNote = "\n\n[The user wrote while you worked:]\n"
+
 // takeQueue moves the queued messages into the history, as one user
-// message, and tells h. With last set and nothing queued, the turn takes
+// message or, right after tool results, at the end of the last, and tells h. With last set and nothing queued, the turn takes
 // no more: it reports whether there was anything.
 func (c *Conversation) takeQueue(r *run, h Hooks, last bool) bool {
 	c.mu.Lock()
@@ -162,7 +167,22 @@ func (c *Conversation) takeQueue(r *run, h Hooks, last bool) bool {
 		return false
 	}
 	text := strings.Join(q, "\n\n")
-	c.messages = append(c.messages, llm.Message{Role: "user", Content: text})
+	switch last := &c.messages[len(c.messages)-1]; last.Role {
+	case "tool":
+		// After tool results, a user message would break what several
+		// providers require (an assistant message between the two, the
+		// thinking blocks of the turn under way): it goes with the last
+		// result instead, as the model reads it at the same point.
+		last.Content += queuedNote + text
+	case "user":
+		// An answer without a word was not kept: one stands for it, so
+		// that two user messages do not follow each other.
+		c.messages = append(c.messages,
+			llm.Message{Role: "assistant", Content: "…"},
+			llm.Message{Role: "user", Content: text})
+	default:
+		c.messages = append(c.messages, llm.Message{Role: "user", Content: text})
+	}
 	c.mu.Unlock()
 	if h.OnQueued != nil {
 		h.OnQueued(text)
@@ -282,8 +302,17 @@ func (c *Conversation) end(ctx context.Context, h Hooks, start int, turn Turn, c
 	if cut {
 		turn.Interrupted = true
 		err = ctx.Err()
+		// What was cut starts at the last user message: the answers
+		// before a queued message are complete, and stay as they are.
 		c.mu.Lock()
-		written := assistantText(c.messages[start:])
+		cutFrom := start
+		for i := len(c.messages) - 1; i > start; i-- {
+			if c.messages[i].Role == "user" {
+				cutFrom = i
+				break
+			}
+		}
+		written := assistantText(c.messages[cutFrom:])
 		c.mu.Unlock()
 		kept := written
 		if h.OnInterrupt != nil {
@@ -293,7 +322,7 @@ func (c *Conversation) end(ctx context.Context, h Hooks, start int, turn Turn, c
 			kept = "…"
 		}
 		c.mu.Lock()
-		c.keep(start, kept)
+		c.keep(cutFrom, kept)
 		c.mu.Unlock()
 	}
 	c.mu.Lock()

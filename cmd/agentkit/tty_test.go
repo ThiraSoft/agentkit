@@ -150,3 +150,38 @@ func waitUntil(t *testing.T, cond func() bool) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// A line that starts with a slash and is no command is a message, run as
+// a turn like any other.
+func TestTTYSlashLineIsAMessage(t *testing.T) {
+	g, r, typed, done, _, _ := ttyREPL(t)
+	typed.Write([]byte("/etc/hosts\r"))
+	wait(t, g.called)
+	typed.Write([]byte("\x03"))
+	waitUntil(t, func() bool { return len(r.conv.Messages()) == 3 })
+	typed.Write([]byte("\x03"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := r.conv.Messages()[1].Content; got != "/etc/hosts" {
+		t.Errorf("sent %q", got)
+	}
+}
+
+// Two Alt-Enter before the turn is cut both go.
+func TestTTYSendNowTwice(t *testing.T) {
+	g, r, typed, done, _, _ := ttyREPL(t)
+	typed.Write([]byte("slow\r"))
+	wait(t, g.called)
+	typed.Write([]byte("one\x1b\rtwo\x1b\r"))
+	wait(t, g.called)
+	if m := g.last(); m[len(m)-1].Content != "one\n\ntwo" {
+		t.Errorf("request ends with %q", m[len(m)-1].Content)
+	}
+	g.gate <- struct{}{}
+	waitUntil(t, func() bool { return len(r.conv.Messages()) == 5 })
+	typed.Write([]byte("\x04"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

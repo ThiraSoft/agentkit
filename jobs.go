@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -20,6 +21,7 @@ const (
 	jobShow      = 16 << 10 // bytes job_output gives, the last ones
 	jobNotice    = 2 << 10  // bytes of output its end notice carries
 	noticeBuffer = 16       // notices kept for a reader that is late
+	jobWaitDelay = 2 * time.Second
 )
 
 // jobs are the background jobs of an agent's bash.
@@ -98,6 +100,9 @@ func (js *jobs) start(dir, command string) (*job, error) {
 	j.cmd = exec.Command("sh", "-c", command)
 	j.cmd.Dir = dir
 	j.cmd.Stdout, j.cmd.Stderr = &j.out, &j.out
+	// A process it left behind that still holds the output (a daemon)
+	// does not keep the job running once sh has ended.
+	j.cmd.WaitDelay = jobWaitDelay
 	ownGroup(j.cmd)
 	if err := j.cmd.Start(); err != nil {
 		return nil, err
@@ -151,6 +156,18 @@ func (j *job) state() string {
 	}
 }
 
+// kill kills j's process group and waits a little for its end, which it
+// reports.
+func (j *job) kill() bool {
+	killGroup(j.cmd)
+	select {
+	case <-j.done:
+		return true
+	case <-time.After(2 * jobWaitDelay):
+		return false
+	}
+}
+
 // closeAll kills the jobs still running and takes no more.
 func (js *jobs) closeAll() {
 	js.mu.Lock()
@@ -162,8 +179,7 @@ func (js *jobs) closeAll() {
 	js.mu.Unlock()
 	for _, j := range running {
 		if j.state() == "running" {
-			killGroup(j.cmd)
-			<-j.done
+			j.kill()
 		}
 	}
 }
@@ -193,8 +209,9 @@ func (js *jobs) tools() ([]Tool, error) {
 		if j.state() != "running" {
 			return fmt.Sprintf("job %d had ended: %s", j.id, j.state()), nil
 		}
-		killGroup(j.cmd)
-		<-j.done
+		if !j.kill() {
+			return fmt.Sprintf("job %d killed, but it has not ended yet", j.id), nil
+		}
 		return fmt.Sprintf("job %d stopped", j.id), nil
 	})
 	if err != nil {

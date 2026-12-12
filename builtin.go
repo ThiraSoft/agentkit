@@ -73,7 +73,7 @@ func builtinTools(dir string, names []string, js *jobs) ([]Tool, error) {
 		case "grep":
 			t, err = NewTool("grep", "Searches the files of the working directory for a regular expression (Go syntax), and gives path:line: text for each match.", w.grep)
 		case "bash":
-			t, err = NewTool("bash", "Runs a command with sh -c in the working directory and gives its output and exit code. Two minutes at most unless timeout_seconds says otherwise (ten at most). With background, starts it and answers at once with a job id, for a server or a long build: job_output reads what it wrote, job_kill stops it, and you are told when it ends.", func(ctx context.Context, a bashArgs) (string, error) {
+			t, err = NewTool("bash", "Runs a command with sh -c in the working directory and gives its output and exit code. Two minutes at most unless timeout_seconds says otherwise (ten at most). With background, starts it and answers at once with a job id, for a server or a long build: job_output tells what it wrote and whether it ended, job_kill stops it.", func(ctx context.Context, a bashArgs) (string, error) {
 				if a.Background {
 					return w.background(js, a)
 				}
@@ -422,7 +422,7 @@ func (w workdir) background(js *jobs, a bashArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("started job %d; job_output %d reads what it writes, and you will be told when it ends", j.id, j.id), nil
+	return fmt.Sprintf("started job %d; job_output with id %d tells what it writes and whether it ended", j.id, j.id), nil
 }
 
 func (w workdir) bash(ctx context.Context, a bashArgs) (string, error) {

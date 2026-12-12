@@ -161,23 +161,22 @@ type keys struct {
 	pending []byte
 }
 
-// feed reads b, edits the line through s, and gives the keys found in
-// order.
-func (k *keys) feed(b []byte, s *screen) []key {
+// feed reads b, edits the line through s, and calls on for each key, in
+// the order typed: the line a key sees is what was typed before it.
+func (k *keys) feed(b []byte, s *screen, on func(key)) {
 	k.pending = append(k.pending, b...)
-	var out []key
 	p := k.pending
 	for len(p) > 0 {
 		c := p[0]
 		switch {
 		case c == '\r' || c == '\n':
-			out = append(out, keyEnter)
+			on(keyEnter)
 			p = p[1:]
 		case c == 3: // Ctrl-C
-			out = append(out, keyCancel)
+			on(keyCancel)
 			p = p[1:]
 		case c == 4: // Ctrl-D
-			out = append(out, keyEOF)
+			on(keyEOF)
 			p = p[1:]
 		case c == 21: // Ctrl-U
 			s.edit(func([]rune) []rune { return nil })
@@ -197,11 +196,11 @@ func (k *keys) feed(b []byte, s *screen) []key {
 			if len(p) < 2 {
 				// An escape alone: wait for what follows, if anything.
 				k.pending = append(k.pending[:0], p...)
-				return out
+				return
 			}
 			switch p[1] {
 			case '\r', '\n':
-				out = append(out, keyNow)
+				on(keyNow)
 				p = p[2:]
 			case '[', 'O':
 				// A sequence (arrows, function keys): skipped, up to its
@@ -212,7 +211,7 @@ func (k *keys) feed(b []byte, s *screen) []key {
 				}
 				if i == len(p) {
 					k.pending = append(k.pending[:0], p...)
-					return out
+					return
 				}
 				p = p[i+1:]
 			default:
@@ -223,7 +222,7 @@ func (k *keys) feed(b []byte, s *screen) []key {
 		default:
 			if !utf8.FullRune(p) {
 				k.pending = append(k.pending[:0], p...)
-				return out
+				return
 			}
 			r, n := utf8.DecodeRune(p)
 			s.edit(func(l []rune) []rune { return append(l, r) })
@@ -231,7 +230,16 @@ func (k *keys) feed(b []byte, s *screen) []key {
 		}
 	}
 	k.pending = k.pending[:0]
-	return out
+}
+
+// isCommand tells a slash command from a message that starts with a
+// slash, a path for instance.
+func isCommand(line string) bool {
+	switch line {
+	case "/help", "/quit", "/exit", "/usage", "/tools", "/reset":
+		return true
+	}
+	return false
 }
 
 // echo shows the messages sent to the model: what was typed in bold, the
@@ -294,7 +302,7 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 		cancel  context.CancelFunc
 		queued  int      // messages the turn under way took
 		pending []string // messages for after it, as it would take no more
-		now     string   // a message to send once the turn is cut
+		now     []string // messages to send once the turn is cut
 		cut     bool     // Ctrl-C cut the turn: what is left goes back to the line
 	)
 	showQueue := func() {
@@ -352,23 +360,27 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 	for {
 		select {
 		case b := <-input:
-			for _, key := range k.feed(b, s) {
+			quit := false
+			k.feed(b, s, func(key key) {
+				if quit {
+					return
+				}
 				switch key {
 				case keyEnter, keyNow:
 					line := strings.TrimSpace(s.take())
 					switch {
 					case line == "":
-					case strings.HasPrefix(line, "/") && !strings.Contains(line, " "):
+					case isCommand(line):
 						if slash(line) {
 							if cancel != nil {
 								cancel()
 							}
-							return nil
+							quit = true
 						}
 					case done == nil:
 						start(line)
 					case key == keyNow:
-						now = line
+						now = append(now, line)
 						cancel()
 					case r.conv.Queue(line):
 						queued++
@@ -382,7 +394,7 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 						cut = true
 						cancel()
 					case len(s.take()) == 0:
-						return nil
+						quit = true
 					}
 				case keyEOF:
 					if done == nil {
@@ -390,10 +402,13 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 						empty := len(s.line) == 0
 						s.mu.Unlock()
 						if empty {
-							return nil
+							quit = true
 						}
 					}
 				}
+			})
+			if quit {
+				return nil
 			}
 		case note := <-r.agent.Notifications():
 			switch {
@@ -413,9 +428,9 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 			left := append(e.unsent, pending...)
 			pending = nil
 			switch {
-			case now != "":
-				start(strings.Join(append(left, now), "\n\n"))
-				now = ""
+			case len(now) > 0:
+				start(strings.Join(append(left, now...), "\n\n"))
+				now = nil
 			case cut:
 				if len(left) > 0 {
 					s.edit(func(l []rune) []rune { return giveBack(left, l) })

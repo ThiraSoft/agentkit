@@ -66,7 +66,8 @@ func mcpError(msg string) *sdk.CallToolResult {
 }
 
 // MCPHandler serves s over streamable HTTP, the transport of MCP servers
-// reached by a URL.
+// reached by a URL. It checks no one: whoever reaches it runs the tools,
+// so listen on 127.0.0.1, or put authentication in front.
 func MCPHandler(s *sdk.Server) http.Handler {
 	return sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
 }

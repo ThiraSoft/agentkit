@@ -137,8 +137,10 @@ prompt tokens came from the cache.
 ## Queued messages
 
 `Send` during a turn cuts it. `Queue` does not: the message waits for the
-turn's next step, after the results of the tools under way, and goes into
-the history as a user message there. Queued while the model writes its
+turn's next step and reaches the model after the results of the tools
+under way. In the history it goes at the end of the last result,
+introduced as the user's, since a user message right after tool results
+breaks what several providers require. Queued while the model writes its
 answer, it makes the turn go on once the answer is complete. Messages
 queued together go as one.
 
@@ -392,7 +394,7 @@ own when none runs. `-line` keeps the plain reading, one line at a time.
 
 `agentkit mcp` serves an agent over MCP, as one tool that takes a task;
 each call is a new conversation. Over stdio by default, or streamable HTTP
-with `-http :8090`:
+with `-http :8090` (127.0.0.1 alone unless a host is given; there is no authentication):
 
 ```sh
 claude mcp add implementer -- agentkit mcp -config implementer.md

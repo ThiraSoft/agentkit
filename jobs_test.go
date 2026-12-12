@@ -102,3 +102,17 @@ func TestBackgroundTakesAStringBool(t *testing.T) {
 		t.Errorf("bash gave %q", got)
 	}
 }
+
+// A job whose command leaves a process holding its output still ends.
+func TestJobEndsDespiteADaemon(t *testing.T) {
+	a, tools := jobAgent(t)
+	runTool(t, tools["bash"], `{"command": "setsid sleep 30 & echo up", "background": true}`)
+	select {
+	case msg := <-a.Notifications():
+		if !strings.Contains(msg, "up") {
+			t.Errorf("notice %q", msg)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the job did not end")
+	}
+}

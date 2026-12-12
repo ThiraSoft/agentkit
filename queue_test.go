@@ -36,8 +36,9 @@ func TestQueueDuringATool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// After tool results, the message goes with the last one.
 	req := f.request(1)
-	if roles(req) != "system,user,assistant,tool,user" || req[4].Content != "also this" {
+	if roles(req) != "system,user,assistant,tool" || req[3].Content != "result"+queuedNote+"also this" {
 		t.Errorf("second request %s %+v", roles(req), req)
 	}
 	if queued != "also this" || turn.Text != "ok" || len(turn.Unsent) != 0 {
@@ -105,5 +106,53 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("timed out")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// A turn that went on with a queued message and is then cut keeps the
+// answer it gave before the message.
+func TestQueueThenCutKeepsTheFirstAnswer(t *testing.T) {
+	first, second := make(chan struct{}), make(chan struct{})
+	defer close(second)
+	f := &fakeProvider{replies: []fakeReply{
+		{chunks: []string{"first"}, block: first},
+		{chunks: []string{"half"}, block: second},
+		{chunks: []string{"z"}},
+	}}
+	conv := newTestAgent(t, f, Config{}).NewConversation("system")
+	done := make(chan Turn)
+	go func() {
+		turn, _ := conv.Send(context.Background(), "go", Hooks{})
+		done <- turn
+	}()
+	waitFor(t, func() bool { return conv.Queue("a") })
+	close(first)
+	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.requests) == 2 })
+	go conv.Send(context.Background(), "now", Hooks{})
+	turn := <-done
+	msgs := conv.Messages()
+	if roles(msgs[:5]) != "system,user,assistant,user,assistant" || msgs[2].Content != "first" || msgs[4].Content != "half" {
+		t.Errorf("history %s %+v", roles(msgs), msgs)
+	}
+	if !turn.Interrupted || turn.Text != "first\n\nhalf" {
+		t.Errorf("turn %+v", turn)
+	}
+}
+
+// An answer without a word before a queued message is stood for.
+func TestQueueAfterAnEmptyAnswer(t *testing.T) {
+	block := make(chan struct{})
+	f := &fakeProvider{replies: []fakeReply{{block: block}, {chunks: []string{"ok"}}}}
+	conv := newTestAgent(t, f, Config{}).NewConversation("system")
+	done := make(chan struct{})
+	go func() {
+		conv.Send(context.Background(), "go", Hooks{})
+		close(done)
+	}()
+	waitFor(t, func() bool { return conv.Queue("a") })
+	close(block)
+	<-done
+	if got := roles(f.request(1)); got != "system,user,assistant,user" {
+		t.Errorf("second request %s", got)
 	}
 }

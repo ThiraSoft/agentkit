@@ -34,7 +34,7 @@ func runMCP(args []string, errOut io.Writer) error {
 	name := fs.String("name", "", "the tool's name, the config file's name by default")
 	description := fs.String("description", "", "what the tool does, as the client's model reads it")
 	workdir := fs.String("workdir", "", "the directory the built-in tools work in, instead of the config's")
-	addr := fs.String("http", "", "serve streamable HTTP on this address (:8090) instead of stdio")
+	addr := fs.String("http", "", "serve streamable HTTP on this address instead of stdio: :8090 is 127.0.0.1:8090, 0.0.0.0:8090 every interface, with no authentication")
 	fs.Usage = func() {
 		fmt.Fprint(errOut, `usage: agentkit mcp -config file [flags]
 
@@ -92,7 +92,13 @@ for a client that launches it:
 		}
 		return err
 	}
-	ln, err := net.Listen("tcp", *addr)
+	// No host is this machine alone: whoever reaches the server runs the
+	// agent, its tools included.
+	listen := *addr
+	if strings.HasPrefix(listen, ":") {
+		listen = "127.0.0.1" + listen
+	}
+	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return err
 	}
