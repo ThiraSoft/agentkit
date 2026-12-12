@@ -16,12 +16,13 @@ agentkit does:
 
 - the loop: model call, tool calls (in parallel), results back to the
   model, until an answer without tool calls or `MaxSteps`;
-- streaming, interruption (a new `Send` cuts the running one) and hooks on
-  every step;
+- streaming, interruption (a new `Send` cuts the running one), messages
+  queued for the turn under way (`Queue`), and hooks on every step;
 - providers for the main APIs and any OpenAI-compatible server, with
   retries on transient errors;
 - MCP servers over stdio, SSE or streamable HTTP, whose tools sit next to
-  your Go tools.
+  your Go tools, and the other way round: an agent served over MCP;
+- sub-agents: an agent that another calls as a tool.
 
 agentkit does not do long-term memory, persistence of conversations or
 prompt templates. It holds no global state and writes no file, unless you
@@ -130,7 +131,51 @@ prompt tokens came from the cache.
 - `Prepare(msgs) msgs`: rewrite what is sent to the model at each step,
   without touching the history;
 - `OnInterrupt(written) kept`: choose what stays in the history when a turn
-  is cut.
+  is cut;
+- `OnQueued(text)`: a message given to `Queue` goes to the model.
+
+## Queued messages
+
+`Send` during a turn cuts it. `Queue` does not: the message waits for the
+turn's next step, after the results of the tools under way, and goes into
+the history as a user message there. Queued while the model writes its
+answer, it makes the turn go on once the answer is complete. Messages
+queued together go as one.
+
+```go
+go conv.Send(ctx, "Refactor the parser.", hooks)
+// later, from another goroutine, while it works:
+if !conv.Queue("Keep the old function names.") {
+	// no turn running, or the one running is ending: send it
+	conv.Send(ctx, "Keep the old function names.", hooks)
+}
+```
+
+A turn that ends before it could send what it took (an error, `MaxSteps`,
+an interruption) gives it back in `Turn.Unsent`.
+
+## Sub-agents
+
+`agent.AsTool(name, description, system, hooks)` makes an agent a tool of
+another: it takes a `task`, runs it in a new conversation and gives the
+answer. `Config.SubAgents` builds them along with the agent, and closes them
+with it:
+
+```go
+agent, err := agentkit.New(ctx, agentkit.Config{
+	Provider: "anthropic",
+	Model:    "claude-sonnet-5",
+	SubAgents: []agentkit.SubAgent{{
+		Name:        "implementer",
+		Description: "Does one bounded coding task in the repository and reports what it changed.",
+		Config:      implementerCfg, // a local model, with the built-in tools
+	}},
+})
+```
+
+A config file names them under `agents`, each in its own file (see below).
+A sub-agent that reaches `MaxSteps` gives what it wrote with a note that it
+stopped, rather than an error.
 
 ## Context
 
@@ -208,9 +253,16 @@ Not every model takes a response schema together with tools. With tools, Turn.Te
 
 The other fields are `baseURL`, `maxSteps`, `maxToolResult`, `temperature`,
 `responseSchema`, `extraBody`, `timeout`, `dropReasoning`, `thinking`, `tools`,
-`workdir` and `system`. `${VAR}` in
+`workdir`, `system` and `agents`. `${VAR}` in
 `apiKey`, `baseURL`, `workdir` and the MCP servers is replaced by the
 environment variable; an unknown field is an error.
+
+`agents` lists sub-agents, each read from its own file, relative to the one
+that names it; a file may not name itself, directly or through another:
+
+```json
+"agents": [{"name": "implementer", "description": "Does one bounded coding task.", "config": "implementer.md"}]
+```
 
 A file whose name ends in `.md` holds the same fields in a YAML front matter,
 and the system prompt in the Markdown body that follows, as written:
@@ -278,6 +330,13 @@ in your terminal. `BuiltinTools(dir, names)` builds them for a Config of your
 own. [`examples/implementer.json`](examples/implementer.json) is an agent
 that implements a bounded task in a repository, with all of them.
 
+`bash` can also start a command in the background (`"background": true`),
+a server or a long build: it answers at once with a job id, and brings
+`job_output`, `job_kill` and `job_list` along to follow its jobs. A job's
+end, with the last of its output, comes to `Agent.Notifications()`, a
+message for the model to `Queue` or `Send`. `Agent.Close` kills the jobs
+still running.
+
 ## MCP
 
 ```go
@@ -297,6 +356,18 @@ agent, err := agentkit.New(ctx, agentkit.Config{
 `mcp` package can also be used alone: `mcp.Dial` for one server,
 `mcp.NewManager` for a list.
 
+The other way round, `NewMCPServer(name, version, tools...)` serves tools
+over MCP: Go tools, built-in ones, or an agent through `AsTool`. Run it on
+stdio for a client that launches it, or behind `MCPHandler` for one that
+reaches it by URL:
+
+```go
+server, err := agentkit.NewMCPServer("implementer", "1.0",
+	agent.AsTool("implementer", "Does one bounded coding task.", "", agentkit.Hooks{}))
+err = server.Run(ctx, &mcp.StdioTransport{}) // github.com/modelcontextprotocol/go-sdk/mcp
+// or: http.ListenAndServe(":8090", agentkit.MCPHandler(server))
+```
+
 ## Command line
 
 `cmd/agentkit` is a small terminal client, handy to try a model or an MCP
@@ -311,6 +382,21 @@ agentkit -provider gemini -model gemini-2.5-flash
 The answer streams on stdout, the tool calls on stderr. `/reset`, `/usage`,
 `/tools` and `/quit` do what they say; Ctrl-C cuts the answer under way.
 Each release on GitHub carries the binaries.
+
+On a terminal, the line being typed stays on the last row while the answer
+scrolls above it, so you can write while the agent works: Enter queues the
+message for its next step, Alt-Enter cuts the turn and sends the message
+now, Ctrl-C cuts the turn and gives back what was queued, to edit. A
+background job that ends is queued the same way, or starts a turn of its
+own when none runs. `-line` keeps the plain reading, one line at a time.
+
+`agentkit mcp` serves an agent over MCP, as one tool that takes a task;
+each call is a new conversation. Over stdio by default, or streamable HTTP
+with `-http :8090`:
+
+```sh
+claude mcp add implementer -- agentkit mcp -config implementer.md
+```
 
 `-p` sends one message and leaves: stdout gets the last message alone, so a
 script or another agent reads the answer and nothing else, and stderr the
