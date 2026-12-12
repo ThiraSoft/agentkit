@@ -160,6 +160,17 @@ func checkConfig(f *fileConfig) []string {
 			problems = append(problems, fmt.Sprintf("%s: unknown transport %q (stdio, sse or streamable)", at, m.Transport))
 		}
 	}
+	for i, a := range f.Agents {
+		at := fmt.Sprintf("agents[%d]", i)
+		if a.Name == "" {
+			problems = append(problems, at+": name missing")
+		} else {
+			at = fmt.Sprintf("agents %q", a.Name)
+		}
+		if a.Config == "" {
+			problems = append(problems, at+": config missing, the file of the sub-agent")
+		}
+	}
 	for _, n := range []struct {
 		name string
 		v    int

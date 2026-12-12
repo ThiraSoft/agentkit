@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,15 @@ type fileConfig struct {
 	Timeout        int                `json:"timeout"`
 	DropReasoning  bool               `json:"dropReasoning"`
 	Thinking       *bool              `json:"thinking"`
+	Agents         []fileSubAgent     `json:"agents"`
+}
+
+// fileSubAgent is an entry of agents: a sub-agent whose config is another
+// file, relative to the one that names it.
+type fileSubAgent struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Config      string `json:"config"`
 }
 
 // placeholder matches the ${VAR} that LoadConfig expands.
@@ -60,9 +70,12 @@ var placeholder = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 //	  "mcp": [{"name": "files", "transport": "stdio", "command": "files-mcp --root /tmp"}],
 //	  "tools": ["read_file", "edit_file", "grep"],
 //	  "workdir": "~/src/project",
-//	  "system": "You are a careful engineer."
+//	  "system": "You are a careful engineer.",
+//	  "agents": [{"name": "implementer", "description": "Does one bounded coding task.", "config": "implementer.md"}]
 //	}
 //
+// agents are sub-agents (Config.SubAgents), each read from its own file,
+// relative to this one; a file may not name itself, directly or not.
 // timeout is in seconds, the longest one model call may take. Only provider is required. tools names built-in tools (Config.Builtins),
 // none if absent. ${VAR} in apiKey, baseURL and workdir is replaced by the
 // environment variable, and a leading ~ in workdir by the home directory; in
@@ -85,6 +98,18 @@ var placeholder = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 //
 //	You are a careful engineer.
 func LoadConfig(path string) (Config, error) {
+	return loadConfig(path, nil)
+}
+
+// loadConfig reads path; parents are the files that led to it, through
+// agents, to refuse a loop.
+func loadConfig(path string, parents []string) (Config, error) {
+	if abs, err := filepath.Abs(path); err == nil {
+		if slices.Contains(parents, abs) {
+			return Config{}, fmt.Errorf("agentkit: %s names itself through agents", path)
+		}
+		parents = append(parents, abs)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("agentkit: %w", err)
@@ -102,7 +127,20 @@ func LoadConfig(path string) (Config, error) {
 	if problems = append(problems, checkConfig(&f)...); len(problems) > 0 {
 		return Config{}, &ConfigError{Path: path, Problems: problems}
 	}
+	var subs []SubAgent
+	for _, sa := range f.Agents {
+		file := expandHome(expandEnv(sa.Config))
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(filepath.Dir(path), file)
+		}
+		cfg, err := loadConfig(file, parents)
+		if err != nil {
+			return Config{}, err
+		}
+		subs = append(subs, SubAgent{Name: sa.Name, Description: sa.Description, Config: cfg})
+	}
 	return Config{
+		SubAgents:      subs,
 		Provider:       f.Provider,
 		Model:          f.Model,
 		BaseURL:        expandEnv(f.BaseURL),

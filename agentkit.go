@@ -6,6 +6,7 @@ package agentkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -58,6 +59,9 @@ type Config struct {
 
 	Tools []Tool
 	MCP   []mcp.ServerConfig
+	// SubAgents are agents this one calls as tools, each built by New
+	// along with it and closed with it. See Agent.AsTool.
+	SubAgents []SubAgent
 
 	// Builtins names the tools agentkit provides that the agent may use,
 	// from Builtins(); none by default. They work in Workdir, the current
@@ -96,6 +100,7 @@ type Agent struct {
 	local         map[string]Tool
 	remote        map[string]bool
 	manager       *mcp.Manager
+	subs          []*Agent
 	maxSteps      int
 	maxToolResult int
 }
@@ -141,7 +146,27 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 		}
 		tools = append(builtins, tools...)
 	}
+	var subs []*Agent
+	closeSubs := func() {
+		for _, s := range subs {
+			s.Close()
+		}
+	}
+	for _, sa := range cfg.SubAgents {
+		if sa.Name == "" {
+			closeSubs()
+			return nil, errors.New("agentkit: a sub-agent has no name")
+		}
+		sub, err := New(ctx, sa.Config)
+		if err != nil {
+			closeSubs()
+			return nil, fmt.Errorf("agentkit: sub-agent %q: %w", sa.Name, err)
+		}
+		subs = append(subs, sub)
+		tools = append(tools, sub.AsTool(sa.Name, sa.Description, sa.Config.System, sa.Hooks))
+	}
 	a := &Agent{
+		subs:          subs,
 		system:        cfg.System,
 		provider:      provider,
 		local:         map[string]Tool{},
@@ -158,13 +183,16 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 
 	for _, t := range tools {
 		if t.Name == "" || t.Run == nil {
+			closeSubs()
 			return nil, fmt.Errorf("agentkit: tool %q has no name or no Run func", t.Name)
 		}
 		if _, dup := a.local[t.Name]; dup {
+			closeSubs()
 			return nil, fmt.Errorf("agentkit: tool %q is declared twice", t.Name)
 		}
 		if len(t.Schema) > 0 {
 			if err := objectSchema(t.Schema); err != nil {
+				closeSubs()
 				return nil, fmt.Errorf("agentkit: tool %q: %w", t.Name, err)
 			}
 		}
@@ -184,12 +212,14 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 		m := mcp.NewManager(cfg.MCP)
 		if err := m.Connect(ctx); err != nil {
 			m.Close()
+			closeSubs()
 			return nil, fmt.Errorf("agentkit: %w", err)
 		}
 		for _, def := range m.GetToolDefinitions() {
 			name := def.Function.Name
 			if _, dup := a.local[name]; dup || a.remote[name] {
 				m.Close()
+				closeSubs()
 				return nil, fmt.Errorf("agentkit: tool %q is declared twice", name)
 			}
 			a.remote[name] = true
@@ -213,10 +243,14 @@ func (a *Agent) Tools() []string {
 // System returns Config.System.
 func (a *Agent) System() string { return a.system }
 
-// Close disconnects MCP servers.
+// Close disconnects MCP servers, its own and its sub-agents'.
 func (a *Agent) Close() error {
-	if a.manager != nil {
-		return a.manager.Close()
+	var errs []error
+	for _, s := range a.subs {
+		errs = append(errs, s.Close())
 	}
-	return nil
+	if a.manager != nil {
+		errs = append(errs, a.manager.Close())
+	}
+	return errors.Join(errs...)
 }

@@ -150,3 +150,37 @@ func TestLoadConfigProblems(t *testing.T) {
 		t.Errorf("unknown provider: %v", err)
 	}
 }
+
+func TestLoadConfigSubAgents(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("impl.md", "---\nprovider: llamacpp\n---\n\nYou implement.\n")
+	main := write("main.json", `{"provider": "llamacpp", "agents": [{"name": "impl", "description": "codes", "config": "impl.md"}]}`)
+	cfg, err := LoadConfig(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.SubAgents) != 1 {
+		t.Fatalf("sub-agents %+v", cfg.SubAgents)
+	}
+	sa := cfg.SubAgents[0]
+	if sa.Name != "impl" || sa.Description != "codes" || sa.Config.Provider != "llamacpp" || sa.Config.System != "You implement." {
+		t.Errorf("sub-agent %+v", sa)
+	}
+
+	loop := write("loop.json", `{"provider": "llamacpp", "agents": [{"name": "me", "config": "loop.json"}]}`)
+	if _, err := LoadConfig(loop); err == nil || !strings.Contains(err.Error(), "names itself") {
+		t.Errorf("loop: got %v", err)
+	}
+	bad := write("bad.json", `{"provider": "llamacpp", "agents": [{"description": "x"}]}`)
+	_, err = LoadConfig(bad)
+	if err == nil || !strings.Contains(err.Error(), "agents[0]: name missing") || !strings.Contains(err.Error(), "config missing") {
+		t.Errorf("bad: got %v", err)
+	}
+}
