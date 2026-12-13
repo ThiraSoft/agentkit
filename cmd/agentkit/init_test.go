@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -44,11 +45,13 @@ func TestAgentTemplate(t *testing.T) {
 // init writes <name>.md here, and refuses to write it again.
 func TestRunInit(t *testing.T) {
 	t.Chdir(t.TempDir())
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
 	var out bytes.Buffer
 	if err := runInit([]string{"-provider", "ollama", "Nova"}, strings.NewReader(""), &out); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile("Nova.md")
+	raw, err := os.ReadFile(filepath.Join(config, "agentkit", "Nova.md"))
 	if err != nil || !strings.HasPrefix(string(raw), "---\nprovider: ollama\n") {
 		t.Fatalf("Nova.md: %q, %v", raw, err)
 	}

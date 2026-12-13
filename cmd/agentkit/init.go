@@ -2,7 +2,7 @@ package main
 
 // agentkit init writes the Markdown file of a new agent: it asks the
 // agent's name and its provider, picked from a list, and writes <name>.md
-// in the working directory with those two filled in and every other field
+// in ~/.config/agentkit with those two filled in and every other field
 // commented out at its default value, ready to be edited.
 
 import (
@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -44,7 +45,7 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	fs.SetOutput(out)
 	provider := fs.String("provider", "", "the provider, instead of picking it from the list")
 	fs.Usage = func() {
-		fmt.Fprint(out, "usage: agentkit init [-provider p] [name]\n\nWrites <name>.md, a new agent's config, in the working directory.\n\n")
+		fmt.Fprint(out, "usage: agentkit init [-provider p] [name]\n\nWrites <name>.md, a new agent's config, in ~/.config/agentkit ($XDG_CONFIG_HOME/agentkit), where agentkit -config <name> finds it.\n\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -72,7 +73,11 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	if err := checkAgentName(name); err != nil {
 		return err
 	}
-	path := name + ".md"
+	dir, err := agentsDir()
+	if err != nil {
+		return fmt.Errorf("init: %w", err)
+	}
+	path := filepath.Join(dir, name+".md")
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("init: %s exists already", path)
 	}
@@ -95,10 +100,13 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 		return errors.New("init: give -provider when stdin is not a terminal")
 	}
 
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
 	if err := os.WriteFile(path, []byte(agentTemplate(name, p)), 0o644); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s written: set its model, then agentkit -config %s\n", path, path)
+	fmt.Fprintf(out, "%s written: set its model, then agentkit -config %s\n", path, name)
 	return nil
 }
 

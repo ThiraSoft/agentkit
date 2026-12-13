@@ -26,7 +26,7 @@ import (
 func runMCP(args []string, errOut io.Writer) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(errOut)
-	config := fs.String("config", "", "the agent's file, as agentkit.LoadConfig reads it")
+	config := fs.String("config", "", "the agent's file, or its name, as for agentkit -config")
 	provider := fs.String("provider", "", "without -config: the provider")
 	model := fs.String("model", "", "without -config: the model")
 	baseURL := fs.String("base-url", "", "without -config: the provider's base URL")

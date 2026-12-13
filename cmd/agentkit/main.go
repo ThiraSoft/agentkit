@@ -23,7 +23,7 @@ import (
 var version = "dev"
 
 const usageText = `usage: agentkit [flags]
-       agentkit init [-provider p] [name]   writes a new agent's config, <name>.md
+       agentkit init [-provider p] [name]   writes a new agent's config, ~/.config/agentkit/<name>.md
        agentkit mcp -config file [flags]    serves the agent as an MCP tool
 
 Talk with a model and its tools, one line at a time. ` + help + `.
@@ -64,7 +64,7 @@ func main() {
 		}
 		return
 	}
-	config := flag.String("config", "", "a JSON agent file, as agentkit.LoadConfig reads it")
+	config := flag.String("config", "", "the agent's file (JSON or Markdown, as agentkit.LoadConfig reads it), or its name, looked for in the working directory then in ~/.config/agentkit")
 	provider := flag.String("provider", "", "without -config: openai, gemini, anthropic, mistral, ollama, llamacpp or openai-compat")
 	model := flag.String("model", "", "without -config: the model")
 	baseURL := flag.String("base-url", "", "without -config: the provider's base URL")
@@ -304,7 +304,11 @@ func loadConfig(path, provider, model, baseURL string) (agentkit.Config, error) 
 		if provider != "" || model != "" || baseURL != "" {
 			return agentkit.Config{}, errors.New("-config excludes -provider, -model and -base-url")
 		}
-		return agentkit.LoadConfig(path)
+		file, err := findConfig(path)
+		if err != nil {
+			return agentkit.Config{}, err
+		}
+		return agentkit.LoadConfig(file)
 	}
 	if provider == "" {
 		return agentkit.Config{}, errors.New("give -config, or -provider and -model")

@@ -382,6 +382,12 @@ agentkit -config agent.json
 agentkit -provider gemini -model gemini-2.5-flash
 ```
 
+`-config` takes a file, or an agent's name: `-config bob` looks for `bob`,
+`bob.md` or `bob.json` in the working directory, then in
+`~/.config/agentkit` (`$XDG_CONFIG_HOME/agentkit`). `agentkit init bob`
+writes `~/.config/agentkit/bob.md`, a template with every field, for you to
+fill in.
+
 The answer streams on stdout, the tool calls on stderr. `/reset`, `/usage`,
 `/tools` and `/quit` do what they say; Ctrl-C cuts the answer under way.
 Each release on GitHub carries the binaries.
