@@ -177,6 +177,13 @@ func (r *repl) send(text string) bool {
 		r.report("working", "", "")
 		return msgs
 	}
+	// A message asking for tools is saved before they run: the call shows
+	// while it runs, before what is queued meanwhile.
+	hooks.OnStepEnd = func() {
+		if r.sess != nil {
+			r.sess.save(r.conv.Messages())
+		}
+	}
 	onCall := hooks.OnToolCall
 	hooks.OnToolCall = func(c agentkit.ToolCall) {
 		r.report("working", "", c.Name)

@@ -139,7 +139,7 @@ func TestSessionClaudeShape(t *testing.T) {
 }
 
 // What a turn adds is in the file before the turn ends: a terminal shows
-// it while the tools run.
+// it while the tools run, the call under way included.
 func TestSessionLive(t *testing.T) {
 	sess, _, err := openSession(t.TempDir(), "/w", "", false, "")
 	if err != nil {
@@ -158,8 +158,8 @@ func TestSessionLive(t *testing.T) {
 	var out, errOut bytes.Buffer
 	r := &repl{agent: agent, conv: agent.NewConversation("s"), out: &out, errOut: &errOut, turnCtx: noCut, sess: sess}
 	r.send("go")
-	if len(during) != 2 || during[1]["type"] != "user" {
-		t.Fatalf("while the tool ran the file held %v, want the system prompt and the message", during)
+	if len(during) != 3 || during[1]["type"] != "user" || during[2]["type"] != "assistant" {
+		t.Fatalf("while the tool ran the file held %v, want the system prompt, the message and the call", during)
 	}
 }
 
