@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ThiraSoft/agentkit/llm"
@@ -31,14 +32,32 @@ import (
 
 // line is one line of a session file.
 type line struct {
-	Type      string       `json:"type"` // system, user, assistant, truncate
+	Type      string       `json:"type"` // system, user, assistant, truncate, queue-operation, attachment
 	UUID      string       `json:"uuid,omitempty"`
 	SessionID string       `json:"sessionId,omitempty"`
 	Timestamp string       `json:"timestamp"`
 	Cwd       string       `json:"cwd,omitempty"`
+	IsMeta    bool         `json:"isMeta,omitempty"`
 	Message   *lineMessage `json:"message,omitempty"`
 	Length    *int         `json:"length,omitempty"` // of a truncate line
 	Agentkit  *llm.Message `json:"agentkit,omitempty"`
+	// Operation and Content are those of a queue-operation line: enqueue,
+	// dequeue or remove, and the message.
+	Operation  string          `json:"operation,omitempty"`
+	Content    string          `json:"content,omitempty"`
+	Attachment *lineAttachment `json:"attachment,omitempty"`
+}
+
+// lineAttachment is a queued message that reached the model, as Claude Code
+// records it: a queued_command whose origin is human.
+type lineAttachment struct {
+	Type   string     `json:"type"`
+	Prompt string     `json:"prompt"`
+	Origin lineOrigin `json:"origin"`
+}
+
+type lineOrigin struct {
+	Kind string `json:"kind"`
 }
 
 // lineMessage is the message as Claude Code writes it: a string for what the
@@ -67,15 +86,24 @@ type block struct {
 }
 
 // session is the file a conversation is kept in. written mirrors what the
-// file holds, so that each save appends only what changed.
+// file holds, so that each save appends only what changed. The queue of the
+// turn under way is written as Claude Code writes its own, for a terminal
+// to show what waits: an enqueue line when a message is queued, a dequeue
+// and an attachment line when it reaches the model, a remove line when the
+// turn ends without it.
 type session struct {
-	home    string // the agentkit directory (~/.agentkit)
+	mu      sync.Mutex // the turn saves while the terminal queues
+	home    string     // the agentkit directory (~/.agentkit)
 	path    string
 	id      string
 	cwd     string
 	auto    bool // a file agentkit named, under home; not one given with -session
 	written []llm.Message
 	cutAt   int64 // where a last line cut short begins, dropped on the next save; -1 if none
+	// delivered is the text of the user message the queue has just put in
+	// the history, if it did: its line is meta, the attachments having
+	// shown each message.
+	delivered string
 }
 
 // agentkitHome is $AGENTKIT_HOME, else ~/.agentkit.
@@ -220,6 +248,8 @@ func (s *session) load() ([]llm.Message, string, error) {
 // save appends to the file what msgs holds beyond what it has: the new
 // messages, after a truncate line if an earlier one changed or went away.
 func (s *session) save(msgs []llm.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	same := 0
 	for same < len(msgs) && same < len(s.written) && sameMessage(msgs[same], s.written[same]) {
 		same++
@@ -233,11 +263,26 @@ func (s *session) save(msgs []llm.Message) error {
 		}
 	}
 	for _, m := range msgs[same:] {
-		if err := writeLine(&buf, s.line(m, now)); err != nil {
+		l := s.line(m, now)
+		if m.Role == "user" && s.delivered != "" && m.Content == s.delivered {
+			l.IsMeta = true
+		}
+		if err := writeLine(&buf, l); err != nil {
 			return err
 		}
 	}
-	if buf.Len() == 0 {
+	s.delivered = ""
+	if err := s.append(buf.Bytes()); err != nil {
+		return err
+	}
+	s.written = append([]llm.Message(nil), msgs...)
+	return nil
+}
+
+// append adds raw to the end of the file, the last line cut short dropped
+// first.
+func (s *session) append(raw []byte) error {
+	if len(raw) == 0 {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
@@ -253,15 +298,45 @@ func (s *session) save(msgs []llm.Message) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
+	if _, err := f.Write(raw); err != nil {
 		f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
+	return f.Close()
+}
+
+// queueOp writes that text was queued (enqueue) or left the queue without
+// reaching the model (remove).
+func (s *session) queueOp(op, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var buf bytes.Buffer
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := writeLine(&buf, line{Type: "queue-operation", Operation: op, Content: text, SessionID: s.id, Timestamp: now}); err != nil {
 		return err
 	}
-	s.written = append([]llm.Message(nil), msgs...)
-	return nil
+	return s.append(buf.Bytes())
+}
+
+// deliver writes that the queued texts reached the model, put in the
+// history as joined: each leaves the queue and shows as an attachment, and
+// the user message joined is, if it is one, meta.
+func (s *session) deliver(texts []string, joined string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var buf bytes.Buffer
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, t := range texts {
+		if err := writeLine(&buf, line{Type: "queue-operation", Operation: "dequeue", SessionID: s.id, Timestamp: now}); err != nil {
+			return err
+		}
+		att := &lineAttachment{Type: "queued_command", Prompt: t, Origin: lineOrigin{Kind: "human"}}
+		if err := writeLine(&buf, line{Type: "attachment", UUID: newUUID(), SessionID: s.id, Timestamp: now, Cwd: s.cwd, Attachment: att}); err != nil {
+			return err
+		}
+	}
+	s.delivered = joined
+	return s.append(buf.Bytes())
 }
 
 // sameMessage compares two messages as they are kept: Usage is not.
@@ -322,6 +397,8 @@ func (s *session) line(m llm.Message, now string) line {
 // new one, as Claude Code does on /clear; a file given with -session keeps
 // going, and the next save truncates it.
 func (s *session) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.auto {
 		s.newFile()
 	}

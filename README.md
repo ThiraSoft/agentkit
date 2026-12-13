@@ -425,7 +425,9 @@ agentkit -config examples/implementer.json -workdir . -session task.jsonl -p "Th
 
 The lines follow the shape of Claude Code's transcripts (`type`, `uuid`,
 `message.content` as text and `tool_use` blocks), with the whole message under
-`agentkit`, and while it runs each process names its session in
+`agentkit`, plus the queue of messages typed during a turn as Claude Code
+writes its own (`queue-operation` lines, a `queued_command` attachment when one
+reaches the model), and while it runs each process names its session in
 `~/.agentkit/sessions/<pid>.json`: a terminal that shows Claude Code's
 conversations, such as neonmux, shows agentkit's the same way. On a terminal,
 agentkit also reports its state through the Program Status Protocol (OSC 7501):

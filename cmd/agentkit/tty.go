@@ -398,6 +398,9 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 			return false
 		}
 		inTurn = append(inTurn, it)
+		if r.sess != nil && it.summary == "" {
+			r.sess.queueOp("enqueue", it.text) // the transcript is for a terminal to show: a failure there stops nothing
+		}
 		return true
 	}
 	showQueue := func() {
@@ -416,13 +419,20 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 	// The turn shows, from its goroutine, what it sent of the queue, and
 	// tells the loop to count again.
 	sent := make(chan struct{}, 1)
-	r.onQueued = func(string) {
+	r.onQueued = func(joined string) {
 		inTurnMu.Lock()
 		taken := inTurn
 		inTurn = nil
 		inTurnMu.Unlock()
+		var typed []string
 		for _, it := range taken {
 			it.show(s)
+			if it.summary == "" {
+				typed = append(typed, it.text)
+			}
+		}
+		if r.sess != nil {
+			r.sess.deliver(typed, joined)
 		}
 		select {
 		case sent <- struct{}{}:
@@ -548,20 +558,38 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 			inTurn = nil
 			inTurnMu.Unlock()
 			var left []item
+			var unsent []string // typed, written as queued in the transcript
 			for _, t := range e.unsent {
 				left = append(left, item{text: t, summary: notices[t]})
+				if notices[t] == "" {
+					unsent = append(unsent, t)
+				}
 			}
 			left = append(left, pending...)
 			pending = nil
+			// restart sends again what the turn did not: the transcript
+			// tells that the queued messages reached the model, in the
+			// message that starts the next turn.
+			restart := func(items []item) {
+				if r.sess != nil && len(unsent) > 0 {
+					r.sess.deliver(unsent, texts(append(append([]item(nil), held...), items...)))
+				}
+				start(items...)
+			}
 			switch {
 			case len(now) > 0:
-				start(append(left, now...)...)
+				restart(append(left, now...))
 				now = nil
 			case len(left) > 0 && e.ok && !cut:
-				start(left...)
+				restart(left)
 			case len(left) > 0:
 				// Cut or failed: what was typed goes back to the line,
 				// the notices wait for the next message.
+				if r.sess != nil {
+					for _, t := range unsent {
+						r.sess.queueOp("remove", t)
+					}
+				}
 				held = append(held, giveBack(s, left)...)
 			}
 			cut = false

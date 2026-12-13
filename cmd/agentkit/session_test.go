@@ -331,3 +331,65 @@ func TestStatusReports(t *testing.T) {
 		t.Error("tokens")
 	}
 }
+
+// The queue is written as Claude Code writes its own: enqueue, then dequeue
+// and attachment when the message reaches the model, the user message that
+// carries it meta; remove when it does not. The history read back is the
+// same.
+func TestSessionQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "q.jsonl")
+	sess, _, err := openSession(t.TempDir(), "/w", path, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := []llm.Message{{Role: "system", Content: "s"}, {Role: "user", Content: "go"}}
+	if err := sess.save(msgs); err != nil {
+		t.Fatal(err)
+	}
+	sess.queueOp("enqueue", "a")
+	sess.queueOp("enqueue", "b")
+	sess.deliver([]string{"a", "b"}, "a\n\nb")
+	msgs = append(msgs, llm.Message{Role: "assistant", Content: "…"}, llm.Message{Role: "user", Content: "a\n\nb"})
+	if err := sess.save(msgs); err != nil {
+		t.Fatal(err)
+	}
+	sess.queueOp("enqueue", "c")
+	sess.queueOp("remove", "c")
+	msgs = append(msgs, llm.Message{Role: "assistant", Content: "ok"}, llm.Message{Role: "user", Content: "a\n\nb"})
+	if err := sess.save(msgs); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for _, l := range readLines(t, path) {
+		s := l["type"].(string)
+		if op, ok := l["operation"].(string); ok {
+			s += ":" + op
+			if c, ok := l["content"].(string); ok {
+				s += ":" + c
+			}
+		}
+		if a, ok := l["attachment"].(map[string]any); ok {
+			s += ":" + a["type"].(string) + ":" + a["prompt"].(string) + ":" + a["origin"].(map[string]any)["kind"].(string)
+		}
+		if l["isMeta"] == true {
+			s += ":meta"
+		}
+		got = append(got, s)
+	}
+	want := "system|user|queue-operation:enqueue:a|queue-operation:enqueue:b|" +
+		"queue-operation:dequeue|attachment:queued_command:a:human|queue-operation:dequeue|attachment:queued_command:b:human|" +
+		"assistant|user:meta|queue-operation:enqueue:c|queue-operation:remove:c|assistant|user"
+	if g := strings.Join(got, "|"); g != want {
+		t.Errorf("lines\n got %s\nwant %s", g, want)
+	}
+
+	again, hist, err := openSession(t.TempDir(), "/w", path, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = again
+	if history(hist) != history(msgs) {
+		t.Errorf("history read back %q, want %q", history(hist), history(msgs))
+	}
+}
