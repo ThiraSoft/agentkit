@@ -109,8 +109,8 @@ func (r *repl) withNotices(line string) string {
 	for {
 		select {
 		case n := <-r.agent.Notifications():
-			fmt.Fprintln(r.errOut, strings.SplitN(n, "\n", 2)[0])
-			parts = append(parts, n)
+			fmt.Fprintln(r.errOut, "["+n.Summary+"]")
+			parts = append(parts, n.Text)
 		default:
 			return strings.Join(append(parts, line), "\n\n")
 		}

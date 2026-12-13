@@ -8,19 +8,18 @@ package main
 // gives back what was queued, to edit.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/term"
 )
-
-// noticePrefix opens the notice of a background job's end.
-const noticePrefix = "[background job "
 
 const ttyHelp = "while the agent works, Enter queues a message, Alt-Enter sends it now, Ctrl-C cuts the turn"
 
@@ -34,6 +33,7 @@ type screen struct {
 	line       []rune
 	note       string // said before the line, such as how many are queued
 	lineStart  bool   // the output is at the start of a row
+	closed     bool   // the terminal is given back: writes go through as they are
 }
 
 func newScreen(w io.Writer, rows, cols int) *screen {
@@ -42,9 +42,13 @@ func newScreen(w io.Writer, rows, cols int) *screen {
 	defer s.mu.Unlock()
 	// A row for the line: what is on the last one goes up first. The
 	// terminal's cursor, left where the output goes on, is hidden: draw
-	// shows one at the end of the line.
-	fmt.Fprint(s.w, "\r\n\x1b[?25l")
-	s.resizeLocked(rows, cols)
+	// shows one at the end of the line. A paste comes bracketed, to be
+	// told from typing.
+	fmt.Fprint(s.w, "\r\n\x1b[?25l\x1b[?2004h")
+	s.setRegion(rows, cols)
+	// The cursor, on the last row, goes to the last of the region.
+	fmt.Fprintf(s.w, "\x1b[%d;1H", s.rows-1)
+	s.draw()
 	return s
 }
 
@@ -53,15 +57,26 @@ func newScreen(w io.Writer, rows, cols int) *screen {
 func (s *screen) resize(rows, cols int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.resizeLocked(rows, cols)
+	if s.closed {
+		return
+	}
+	old := s.rows
+	// The cursor stays where the output goes on; a terminal grown leaves
+	// the line's old row inside the region, which is cleared.
+	fmt.Fprint(s.w, "\x1b7")
+	if rows > old {
+		fmt.Fprintf(s.w, "\x1b[%d;1H\x1b[2K", old)
+	}
+	s.setRegion(rows, cols)
+	fmt.Fprint(s.w, "\x1b8")
+	s.draw()
 }
 
-func (s *screen) resizeLocked(rows, cols int) {
+// setRegion sets the scroll region to all rows but the last. It moves the
+// cursor home. Called with s.mu held.
+func (s *screen) setRegion(rows, cols int) {
 	s.rows, s.cols = max(rows, 3), max(cols, 10)
-	// Setting the region moves the cursor home: it goes back to the last
-	// row of the region, where the output goes on.
-	fmt.Fprintf(s.w, "\x1b7\x1b[1;%dr\x1b8\x1b[%d;1H", s.rows-1, s.rows-1)
-	s.draw()
+	fmt.Fprintf(s.w, "\x1b[1;%dr", s.rows-1)
 }
 
 // Write writes p above the line, a newline taking the cursor back to the
@@ -71,6 +86,11 @@ func (s *screen) Write(p []byte) (int, error) {
 	defer s.mu.Unlock()
 	if len(p) == 0 {
 		return 0, nil
+	}
+	// Once closed, or for a status report (OSC), which shows nothing: as
+	// it is, the line not drawn again.
+	if s.closed || bytes.HasPrefix(p, []byte("\x1b]")) {
+		return s.w.Write(p)
 	}
 	text := strings.ReplaceAll(strings.ReplaceAll(string(p), "\r\n", "\n"), "\n", "\r\n")
 	if _, err := io.WriteString(s.w, text); err != nil {
@@ -95,6 +115,9 @@ func (s *screen) say(text string) {
 // draw writes the line on the last row, the cursor left where the output
 // goes on. Called with s.mu held.
 func (s *screen) draw() {
+	if s.closed {
+		return
+	}
 	prefix := "> "
 	if s.note != "" {
 		prefix = "\x1b[2m(" + s.note + ")\x1b[0m > "
@@ -110,7 +133,8 @@ func (s *screen) draw() {
 	if len(line) > room {
 		line = line[len(line)-room:]
 	}
-	fmt.Fprintf(s.w, "\x1b7\x1b[%d;1H\x1b[2K%s%s\x1b[7m \x1b[0m\x1b8", s.rows, prefix, string(line))
+	shown := strings.ReplaceAll(string(line), "\n", "⏎")
+	fmt.Fprintf(s.w, "\x1b7\x1b[%d;1H\x1b[2K%s%s\x1b[7m \x1b[0m\x1b8", s.rows, prefix, shown)
 }
 
 // edit changes the line being typed and draws it.
@@ -142,7 +166,18 @@ func (s *screen) setNote(note string) {
 func (s *screen) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fmt.Fprintf(s.w, "\x1b[r\x1b[%d;1H\x1b[2K\x1b[?25h", s.rows)
+	if s.closed {
+		return
+	}
+	s.closed = true
+	fmt.Fprintf(s.w, "\x1b[?2004l\x1b[r\x1b[%d;1H\x1b[2K\x1b[?25h", s.rows)
+}
+
+// empty tells whether nothing is typed.
+func (s *screen) empty() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.line) == 0
 }
 
 // key is what a keypress does to the REPL.
@@ -159,7 +194,16 @@ const (
 // keys turns what the terminal sends into edits of the line and keys.
 type keys struct {
 	pending []byte
+	paste   bool // inside a bracketed paste: a newline is text
 }
+
+// lone tells whether an escape alone waits for what follows: if nothing
+// comes soon, the loop drops it with flush.
+func (k *keys) lone() bool { return len(k.pending) == 1 && k.pending[0] == 0x1b }
+
+func (k *keys) flush() { k.pending = k.pending[:0] }
+
+func insert(s *screen, r rune) { s.edit(func(l []rune) []rune { return append(l, r) }) }
 
 // feed reads b, edits the line through s, and calls on for each key, in
 // the order typed: the line a key sees is what was typed before it.
@@ -169,6 +213,9 @@ func (k *keys) feed(b []byte, s *screen, on func(key)) {
 	for len(p) > 0 {
 		c := p[0]
 		switch {
+		case (c == '\r' || c == '\n') && k.paste:
+			insert(s, '\n')
+			p = p[1:]
 		case c == '\r' || c == '\n':
 			on(keyEnter)
 			p = p[1:]
@@ -213,10 +260,19 @@ func (k *keys) feed(b []byte, s *screen, on func(key)) {
 					k.pending = append(k.pending[:0], p...)
 					return
 				}
+				switch string(p[2 : i+1]) {
+				case "200~":
+					k.paste = true
+				case "201~":
+					k.paste = false
+				}
 				p = p[i+1:]
 			default:
 				p = p[2:]
 			}
+		case c == '\t' && k.paste:
+			insert(s, '\t')
+			p = p[1:]
 		case c < 0x20:
 			p = p[1:]
 		default:
@@ -225,7 +281,7 @@ func (k *keys) feed(b []byte, s *screen, on func(key)) {
 				return
 			}
 			r, n := utf8.DecodeRune(p)
-			s.edit(func(l []rune) []rune { return append(l, r) })
+			insert(s, r)
 			p = p[n:]
 		}
 	}
@@ -242,25 +298,48 @@ func isCommand(line string) bool {
 	return false
 }
 
-// echo shows the messages sent to the model: what was typed in bold, the
-// notice of a background job by its first line, dim.
-func echo(s *screen, text string) {
-	for _, part := range strings.Split(text, "\n\n") {
-		if strings.HasPrefix(part, noticePrefix) {
-			first, _, _ := strings.Cut(part, "\n")
-			s.say("\x1b[2m" + first + "\x1b[0m")
-			continue
-		}
-		s.say("\x1b[1m> " + part + "\x1b[0m")
-	}
+// item is a message for the model: typed, or the notice of a background
+// job, which summary shows.
+type item struct {
+	text, summary string
 }
 
-// giveBack puts the messages left before the line being typed.
-func giveBack(left []string, line []rune) []rune {
-	if len(line) > 0 {
-		left = append(left, string(line))
+func (it item) show(s *screen) {
+	if it.summary != "" {
+		s.say("\x1b[2m[" + it.summary + "]\x1b[0m")
+		return
 	}
-	return []rune(strings.Join(left, " "))
+	s.say("\x1b[1m> " + it.text + "\x1b[0m")
+}
+
+func texts(items []item) string {
+	t := make([]string, len(items))
+	for i, it := range items {
+		t[i] = it.text
+	}
+	return strings.Join(t, "\n\n")
+}
+
+// giveBack puts what was typed among items before the line being typed,
+// and gives the notices, which do not go back to the line.
+func giveBack(s *screen, items []item) (notices []item) {
+	var typed []string
+	for _, it := range items {
+		if it.summary != "" {
+			notices = append(notices, it)
+		} else {
+			typed = append(typed, it.text)
+		}
+	}
+	if len(typed) > 0 {
+		s.edit(func(l []rune) []rune {
+			if len(l) > 0 {
+				typed = append(typed, string(l))
+			}
+			return []rune(strings.Join(typed, " "))
+		})
+	}
+	return notices
 }
 
 func deleteWord(l []rune) []rune {
@@ -300,13 +379,32 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 	var (
 		done    chan ended
 		cancel  context.CancelFunc
-		queued  int      // messages the turn under way took
-		pending []string // messages for after it, as it would take no more
-		now     []string // messages to send once the turn is cut
-		cut     bool     // Ctrl-C cut the turn: what is left goes back to the line
+		pending []item                // messages for after the turn, as it would take no more
+		now     []item                // messages to send once the turn is cut
+		held    []item                // notices that go with the next message sent
+		cut     bool                  // Ctrl-C cut the turn: what is left goes back to the line
+		notices = map[string]string{} // the text of each notice queued, to its summary
 	)
+	// inTurn are the messages the turn under way took and has not sent:
+	// the loop adds to it, the turn's goroutine takes from it, both under
+	// inTurnMu, which the loop holds across Queue so that a message the
+	// turn takes at once is there to be shown.
+	var inTurnMu sync.Mutex
+	var inTurn []item
+	queue := func(it item) bool {
+		inTurnMu.Lock()
+		defer inTurnMu.Unlock()
+		if !r.conv.Queue(it.text) {
+			return false
+		}
+		inTurn = append(inTurn, it)
+		return true
+	}
 	showQueue := func() {
-		switch n := queued + len(pending); {
+		inTurnMu.Lock()
+		n := len(inTurn) + len(pending)
+		inTurnMu.Unlock()
+		switch {
 		case done == nil:
 			s.setNote("")
 		case n == 0:
@@ -315,17 +413,29 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 			s.setNote(fmt.Sprintf("working, %d queued", n))
 		}
 	}
-	// The turn tells, from its goroutine, that it sent what it took.
+	// The turn shows, from its goroutine, what it sent of the queue, and
+	// tells the loop to count again.
 	sent := make(chan struct{}, 1)
-	r.onQueued = func(text string) {
-		echo(s, text)
+	r.onQueued = func(string) {
+		inTurnMu.Lock()
+		taken := inTurn
+		inTurn = nil
+		inTurnMu.Unlock()
+		for _, it := range taken {
+			it.show(s)
+		}
 		select {
 		case sent <- struct{}{}:
 		default:
 		}
 	}
-	start := func(text string) {
-		echo(s, text)
+	start := func(items ...item) {
+		items = append(held, items...)
+		held = nil
+		for _, it := range items {
+			it.show(s)
+		}
+		text := texts(items)
 		ctx, c := context.WithCancel(context.Background())
 		cancel = c
 		r.turnCtx = func() (context.Context, context.CancelFunc) { return ctx, c }
@@ -337,15 +447,27 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 			d <- ended{ok, r.unsent}
 		}()
 	}
-	// slash runs a command; those that touch the conversation wait for
-	// the turn to end.
+	// stop cuts the turn under way and waits for its end, a few seconds
+	// at most, before leaving.
+	stop := func() {
+		if done == nil {
+			return
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	// slash runs a command; those that touch the conversation or its
+	// counts wait for the turn to end.
 	slash := func(line string) (quit bool) {
 		switch line {
 		case "/help":
 			fmt.Fprintln(r.errOut, help)
 			fmt.Fprintln(r.errOut, ttyHelp)
 			return false
-		case "/quit", "/exit", "/usage", "/tools":
+		case "/quit", "/exit", "/tools":
 			return r.command(line)
 		}
 		if done != nil {
@@ -357,6 +479,7 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 
 	fmt.Fprintln(r.errOut, "\x1b[2m("+ttyHelp+")\x1b[0m")
 	var k keys
+	var escape <-chan time.Time // an escape alone, dropped when it fires
 	for {
 		select {
 		case b := <-input:
@@ -368,24 +491,19 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 				switch key {
 				case keyEnter, keyNow:
 					line := strings.TrimSpace(s.take())
+					it := item{text: line}
 					switch {
 					case line == "":
 					case isCommand(line):
-						if slash(line) {
-							if cancel != nil {
-								cancel()
-							}
-							quit = true
-						}
+						quit = slash(line)
 					case done == nil:
-						start(line)
+						start(it)
 					case key == keyNow:
-						now = append(now, line)
+						now = append(now, it)
 						cancel()
-					case r.conv.Queue(line):
-						queued++
+					case queue(it):
 					default:
-						pending = append(pending, line)
+						pending = append(pending, it)
 					}
 					showQueue()
 				case keyCancel:
@@ -397,56 +515,62 @@ func (r *repl) runTTY(in io.Reader, s *screen) error {
 						quit = true
 					}
 				case keyEOF:
-					if done == nil {
-						s.mu.Lock()
-						empty := len(s.line) == 0
-						s.mu.Unlock()
-						if empty {
-							quit = true
-						}
-					}
+					quit = done == nil && s.empty()
 				}
 			})
 			if quit {
+				stop()
 				return nil
 			}
-		case note := <-r.agent.Notifications():
+			escape = nil
+			if k.lone() {
+				escape = time.After(50 * time.Millisecond)
+			}
+		case <-escape:
+			k.flush()
+			escape = nil
+		case n := <-r.agent.Notifications():
+			it := item{text: n.Text, summary: n.Summary}
+			notices[n.Text] = n.Summary
 			switch {
 			case done == nil:
-				start(note)
-			case r.conv.Queue(note):
-				queued++
+				start(it)
+			case queue(it):
 			default:
-				pending = append(pending, note)
+				pending = append(pending, it)
 			}
 			showQueue()
 		case <-sent:
-			queued = 0
 			showQueue()
 		case e := <-done:
-			done, cancel, queued = nil, nil, 0
-			left := append(e.unsent, pending...)
+			done, cancel = nil, nil
+			inTurnMu.Lock()
+			inTurn = nil
+			inTurnMu.Unlock()
+			var left []item
+			for _, t := range e.unsent {
+				left = append(left, item{text: t, summary: notices[t]})
+			}
+			left = append(left, pending...)
 			pending = nil
 			switch {
 			case len(now) > 0:
-				start(strings.Join(append(left, now...), "\n\n"))
+				start(append(left, now...)...)
 				now = nil
-			case cut:
-				if len(left) > 0 {
-					s.edit(func(l []rune) []rune { return giveBack(left, l) })
-				}
-			case len(left) > 0 && e.ok:
-				start(strings.Join(left, "\n\n"))
+			case len(left) > 0 && e.ok && !cut:
+				start(left...)
 			case len(left) > 0:
-				s.edit(func(l []rune) []rune { return giveBack(left, l) })
+				// Cut or failed: what was typed goes back to the line,
+				// the notices wait for the next message.
+				held = append(held, giveBack(s, left)...)
 			}
 			cut = false
+			for t := range notices {
+				delete(notices, t)
+			}
 			showQueue()
 		case err := <-readErr:
-			if cancel != nil {
-				cancel()
-				<-done
-			}
+			stop()
 			if err == io.EOF {
 				return nil
 			}

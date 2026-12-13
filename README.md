@@ -337,7 +337,7 @@ that implements a bounded task in a repository, with all of them.
 a server or a long build: it answers at once with a job id, and brings
 `job_output`, `job_kill` and `job_list` along to follow its jobs. A job's
 end, with the last of its output, comes to `Agent.Notifications()`, a
-message for the model to `Queue` or `Send`. `Agent.Close` kills the jobs
+`Notice` whose `Text` is for the model to `Queue` or `Send`. `Agent.Close` kills the jobs
 still running.
 
 ## MCP
@@ -361,14 +361,14 @@ agent, err := agentkit.New(ctx, agentkit.Config{
 
 The other way round, `NewMCPServer(name, version, tools...)` serves tools
 over MCP: Go tools, built-in ones, or an agent through `AsTool`. Run it on
-stdio for a client that launches it, or behind `MCPHandler` for one that
+stdio for a client that launches it, or behind its `Handler` for one that
 reaches it by URL:
 
 ```go
 server, err := agentkit.NewMCPServer("implementer", "1.0",
 	agent.AsTool("implementer", "Does one bounded coding task.", "", agentkit.Hooks{}))
-err = server.Run(ctx, &mcp.StdioTransport{}) // github.com/modelcontextprotocol/go-sdk/mcp
-// or: http.ListenAndServe(":8090", agentkit.MCPHandler(server))
+err = server.ServeStdio(ctx)
+// or: http.ListenAndServe("127.0.0.1:8090", server.Handler())
 ```
 
 ## Command line

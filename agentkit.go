@@ -109,6 +109,12 @@ type Agent struct {
 // New builds the provider, connects MCP servers and validates tools.
 // It fails rather than falling back to something else.
 func New(ctx context.Context, cfg Config) (*Agent, error) {
+	return newAgent(ctx, cfg, true)
+}
+
+// newAgent is New; notify says whether the end of a background job comes
+// to Notifications, which nobody reads for a sub-agent.
+func newAgent(ctx context.Context, cfg Config, notify bool) (*Agent, error) {
 	if len(cfg.ResponseSchema) > 0 {
 		if err := objectSchema(cfg.ResponseSchema); err != nil {
 			return nil, fmt.Errorf("agentkit: ResponseSchema: %w", err)
@@ -142,7 +148,7 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 		if dir == "" {
 			dir = "."
 		}
-		js = newJobs(true)
+		js = newJobs(notify)
 		builtins, err := builtinTools(dir, cfg.Builtins, js)
 		if err != nil {
 			return nil, err
@@ -163,7 +169,7 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 		if sa.Config.Workdir == "" {
 			sa.Config.Workdir = cfg.Workdir
 		}
-		sub, err := New(ctx, sa.Config)
+		sub, err := newAgent(ctx, sa.Config, false)
 		if err != nil {
 			closeSubs()
 			return nil, fmt.Errorf("agentkit: sub-agent %q: %w", sa.Name, err)
@@ -251,10 +257,11 @@ func (a *Agent) Tools() []string {
 func (a *Agent) System() string { return a.system }
 
 // Notifications gives what the agent's tools have to say outside a turn:
-// the end of a background job of bash, with its last output, as a message
-// for the model. Pass it to Conversation.Queue, or Send it when no turn
-// runs. The channel is never closed; nil without built-in tools.
-func (a *Agent) Notifications() <-chan string {
+// the end of a background job of bash, with its last output. Pass its Text
+// to Conversation.Queue, or Send it when no turn runs. The channel is never
+// closed; nil without built-in tools, and for a sub-agent, whose jobs
+// job_output follows.
+func (a *Agent) Notifications() <-chan Notice {
 	if a.jobs == nil {
 		return nil
 	}

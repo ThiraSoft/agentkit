@@ -6,7 +6,9 @@ import "github.com/ThiraSoft/agentkit/llm"
 // and the last n turns of the history, a turn starting at a user message.
 // The history itself stays whole. n below 1 counts as 1: the turn under
 // way is always sent. Cutting at a user message never separates a tool
-// call from its result.
+// call from its result. A message given to Conversation.Queue that comes
+// after an answer starts a turn of its own: the answer before it is
+// complete, and may be left out with the request it answered.
 //
 // To combine it with a Prepare of your own, call it from there:
 //

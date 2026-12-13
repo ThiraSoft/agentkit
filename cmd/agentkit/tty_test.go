@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -196,5 +197,58 @@ func finished(t *testing.T, done chan error) error {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the REPL did not return")
 		return nil
+	}
+}
+
+// A bracketed paste is one message, its newlines kept.
+func TestTTYPasteIsOneMessage(t *testing.T) {
+	g, r, typed, done, _, _ := ttyREPL(t)
+	typed.Write([]byte("\x1b[200~line one\nline two\x1b[201~\r"))
+	wait(t, g.called)
+	if m := g.last(); m[len(m)-1].Content != "line one\nline two" {
+		t.Errorf("sent %q", m[len(m)-1].Content)
+	}
+	g.gate <- struct{}{}
+	waitUntil(t, func() bool { return len(r.conv.Messages()) == 3 })
+	typed.Write([]byte("/quit\r"))
+	if err := finished(t, done); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An escape alone is dropped after a moment, and does not eat the key
+// that follows.
+func TestTTYLoneEscape(t *testing.T) {
+	g, _, typed, done, _, s := ttyREPL(t)
+	typed.Write([]byte("\x1b"))
+	time.Sleep(150 * time.Millisecond)
+	typed.Write([]byte("hi"))
+	waitUntil(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return string(s.line) == "hi"
+	})
+	_ = g
+	typed.Write([]byte("\x15/quit\r"))
+	if err := finished(t, done); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Once closed, the screen draws nothing more, and a status report does
+// not count as text on the row.
+func TestScreenClosedAndStatus(t *testing.T) {
+	var out bytes.Buffer
+	s := newScreen(&out, 24, 80)
+	s.Write([]byte("\x1b]7501;id=x\x1b\\"))
+	if !s.lineStart {
+		t.Error("a status report moved the row on")
+	}
+	s.close()
+	out.Reset()
+	s.Write([]byte("\x1b]7501;state=clear\x1b\\"))
+	s.setNote("x")
+	if got := out.String(); got != "\x1b]7501;state=clear\x1b\\" {
+		t.Errorf("after close: %q", got)
 	}
 }

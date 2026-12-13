@@ -132,8 +132,9 @@ func (c *Conversation) stopRunning() {
 // the model at the turn's next step, after the results of the tools under
 // way (in the history, at the end of the last result, introduced as the
 // user's), or, if the model is answering, once it
-// has answered, the turn then going on with it. Messages queued together
-// go in together, as one message.
+// has answered, the turn then going on with it, a user message that
+// KeepTurns and KeepTokens count as the start of a turn. Messages queued
+// together go in together, as one message.
 //
 // It returns false when no turn takes it: none is running, or the one
 // running is ending; Send it then. Messages that a turn took but did not
@@ -351,12 +352,23 @@ func (c *Conversation) keep(start int, kept string) {
 	c.messages = append(c.messages, llm.Message{Role: "assistant", Content: kept})
 }
 
+// assistantText joins the text of the assistant messages of msgs. A "…"
+// that stands for an answer without a word counts only when there is
+// nothing else.
 func assistantText(msgs []llm.Message) string {
 	var parts []string
+	placeholder := false
 	for _, m := range msgs {
-		if m.Role == "assistant" && m.Content != "" {
+		switch {
+		case m.Role != "assistant" || m.Content == "":
+		case m.Content == "…":
+			placeholder = true
+		default:
 			parts = append(parts, m.Content)
 		}
+	}
+	if len(parts) == 0 && placeholder {
+		return "…"
 	}
 	return strings.Join(parts, "\n\n")
 }

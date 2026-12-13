@@ -22,7 +22,7 @@ func TestMCPServerServesAnAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(MCPHandler(s))
+	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 
 	main := &fakeProvider{replies: []fakeReply{

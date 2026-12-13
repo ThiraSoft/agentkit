@@ -3,19 +3,24 @@ package agentkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// MCPServer serves tools over MCP. See NewMCPServer.
+type MCPServer struct {
+	s *sdk.Server
+}
+
 // NewMCPServer serves tools over MCP, under the server name and version
 // given: an agent through AsTool, Go tools, the built-in ones. A tool's
 // error goes back to the client as a tool error, not a protocol one, and a
-// panic is recovered as one. Run the server with its Run method on a
-// transport (sdk.StdioTransport for a process launched by its client), or
-// behind MCPHandler.
-func NewMCPServer(name, version string, tools ...Tool) (*sdk.Server, error) {
+// panic is recovered as one.
+func NewMCPServer(name, version string, tools ...Tool) (*MCPServer, error) {
 	s := sdk.NewServer(&sdk.Implementation{Name: name, Version: version}, nil)
 	seen := map[string]bool{}
 	for _, t := range tools {
@@ -39,7 +44,17 @@ func NewMCPServer(name, version string, tools ...Tool) (*sdk.Server, error) {
 		}
 		s.AddTool(&sdk.Tool{Name: t.Name, Description: t.Description, InputSchema: schema}, mcpHandler(t))
 	}
-	return s, nil
+	return &MCPServer{s: s}, nil
+}
+
+// ServeStdio serves the tools on stdin and stdout, for a client that
+// launches the process, until ctx is done or the client closes stdin.
+func (m *MCPServer) ServeStdio(ctx context.Context) error {
+	err := m.s.Run(ctx, &sdk.StdioTransport{})
+	if ctx.Err() != nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
 }
 
 func mcpHandler(t Tool) sdk.ToolHandler {
@@ -65,9 +80,9 @@ func mcpError(msg string) *sdk.CallToolResult {
 	return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: msg}}}
 }
 
-// MCPHandler serves s over streamable HTTP, the transport of MCP servers
-// reached by a URL. It checks no one: whoever reaches it runs the tools,
-// so listen on 127.0.0.1, or put authentication in front.
-func MCPHandler(s *sdk.Server) http.Handler {
-	return sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s }, nil)
+// Handler serves the tools over streamable HTTP, the transport of MCP
+// servers reached by a URL. It checks no one: whoever reaches it runs the
+// tools, so listen on 127.0.0.1, or put authentication in front.
+func (m *MCPServer) Handler() http.Handler {
+	return sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return m.s }, nil)
 }

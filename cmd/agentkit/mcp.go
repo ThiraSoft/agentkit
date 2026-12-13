@@ -19,7 +19,6 @@ import (
 	"syscall"
 
 	"github.com/ThiraSoft/agentkit"
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // runMCP is agentkit mcp -config file [-name n] [-description d] [-http addr].
@@ -85,12 +84,7 @@ for a client that launches it:
 		return err
 	}
 	if *addr == "" {
-		// The client closing stdin is the end of the session, not an error.
-		err := server.Run(ctx, &sdk.StdioTransport{})
-		if ctx.Err() != nil || errors.Is(err, io.EOF) {
-			return nil
-		}
-		return err
+		return server.ServeStdio(ctx)
 	}
 	// No host is this machine alone: whoever reaches the server runs the
 	// agent, its tools included.
@@ -103,7 +97,7 @@ for a client that launches it:
 		return err
 	}
 	fmt.Fprintf(errOut, "agentkit: serving %s on http://%s\n", toolName, ln.Addr())
-	srv := &http.Server{Handler: agentkit.MCPHandler(server)}
+	srv := &http.Server{Handler: server.Handler()}
 	go func() {
 		<-ctx.Done()
 		srv.Close()

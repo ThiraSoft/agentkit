@@ -22,14 +22,23 @@ const (
 	jobNotice    = 2 << 10  // bytes of output its end notice carries
 	noticeBuffer = 16       // notices kept for a reader that is late
 	jobWaitDelay = 2 * time.Second
+	jobsKept     = 32 // ended jobs job_output can still read
 )
+
+// Notice is what a tool has to say outside a turn: the end of a background
+// job of bash. Text is the message for the model, Summary a line for a
+// person.
+type Notice struct {
+	Summary string
+	Text    string
+}
 
 // jobs are the background jobs of an agent's bash.
 type jobs struct {
 	mu     sync.Mutex
 	next   int
 	m      map[int]*job
-	notify chan string // nil: nobody is told
+	notify chan Notice // nil: nobody is told
 	closed bool
 }
 
@@ -62,6 +71,15 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// ended keeps of a job that ended only what job_output gives.
+func (t *tail) ended() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.b) > jobShow {
+		t.b = append(t.b[:0:0], t.b[len(t.b)-jobShow:]...)
+	}
+}
+
 // last gives the last n bytes, on a line boundary when it cuts, and says
 // how many there were before.
 func (t *tail) last(n int) string {
@@ -83,7 +101,7 @@ func (t *tail) last(n int) string {
 func newJobs(notify bool) *jobs {
 	j := &jobs{m: map[int]*job{}}
 	if notify {
-		j.notify = make(chan string, noticeBuffer)
+		j.notify = make(chan Notice, noticeBuffer)
 	}
 	return j
 }
@@ -125,14 +143,37 @@ func (js *jobs) wait(j *job) {
 	default:
 		j.status = err.Error()
 	}
+	j.out.ended()
 	close(j.done)
+	js.forget()
 	if js.notify == nil {
 		return
 	}
-	msg := fmt.Sprintf("[background job %d ended, %s: %s]\n%s", j.id, j.status, j.command, j.out.last(jobNotice))
+	summary := fmt.Sprintf("background job %d ended, %s: %s", j.id, j.status, j.command)
+	n := Notice{Summary: summary, Text: "[" + summary + "]\n" + j.out.last(jobNotice)}
 	select {
-	case js.notify <- msg:
+	case js.notify <- n:
 	default: // nobody reads: job_output still tells
+	}
+}
+
+// forget drops the oldest ended jobs past jobsKept, so that a long session
+// does not keep the output of every job it ran.
+func (js *jobs) forget() {
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	var ended []int
+	for id, j := range js.m {
+		if j.state() != "running" {
+			ended = append(ended, id)
+		}
+	}
+	if len(ended) <= jobsKept {
+		return
+	}
+	sort.Ints(ended)
+	for _, id := range ended[:len(ended)-jobsKept] {
+		delete(js.m, id)
 	}
 }
 
@@ -177,11 +218,18 @@ func (js *jobs) closeAll() {
 		running = append(running, j)
 	}
 	js.mu.Unlock()
+	// All are killed first, then waited for together.
+	var wg sync.WaitGroup
 	for _, j := range running {
 		if j.state() == "running" {
-			j.kill()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				j.kill()
+			}()
 		}
 	}
+	wg.Wait()
 }
 
 type jobArgs struct {

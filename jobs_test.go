@@ -5,6 +5,7 @@ package agentkit
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -40,8 +41,11 @@ func TestBackgroundJobEndsWithANotice(t *testing.T) {
 	}
 	select {
 	case msg := <-a.Notifications():
-		if !strings.Contains(msg, "job 1 ended, exit code 3") || !strings.Contains(msg, "hello\nbye") {
-			t.Errorf("notice %q", msg)
+		if !strings.Contains(msg.Text, "job 1 ended, exit code 3") || !strings.Contains(msg.Text, "hello\nbye") {
+			t.Errorf("notice %q", msg.Text)
+		}
+		if msg.Summary != "background job 1 ended, exit code 3: echo hello; sleep 0.2; echo bye; exit 3" {
+			t.Errorf("summary %q", msg.Summary)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notice")
@@ -109,10 +113,36 @@ func TestJobEndsDespiteADaemon(t *testing.T) {
 	runTool(t, tools["bash"], `{"command": "setsid sleep 30 & echo up", "background": true}`)
 	select {
 	case msg := <-a.Notifications():
-		if !strings.Contains(msg, "up") {
+		if !strings.Contains(msg.Text, "up") {
 			t.Errorf("notice %q", msg)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the job did not end")
+	}
+}
+
+// Only the last jobs that ended are kept, with a short output.
+func TestEndedJobsAreForgotten(t *testing.T) {
+	a, tools := jobAgent(t)
+	for i := 0; i < jobsKept+3; i++ {
+		runTool(t, tools["bash"], `{"command": "head -c 100000 /dev/zero", "background": true}`)
+		<-a.Notifications()
+	}
+	if _, err := tools["job_output"].Run(context.Background(), json.RawMessage(`{"id": 1}`)); err == nil {
+		t.Error("job 1 is still kept")
+	}
+	got := runTool(t, tools["job_output"], fmt.Sprintf(`{"id": %d}`, jobsKept+3))
+	if len(got) > jobShow+200 {
+		t.Errorf("job_output gave %d bytes", len(got))
+	}
+}
+
+// A sub-agent's jobs come to no Notifications: nobody would read them.
+func TestSubAgentJobsDoNotNotify(t *testing.T) {
+	a := newTestAgent(t, &fakeProvider{}, Config{SubAgents: []SubAgent{{
+		Name: "sub", Config: Config{ProviderImpl: &fakeProvider{}, Builtins: []string{"bash"}, Workdir: t.TempDir()},
+	}}})
+	if a.subs[0].Notifications() != nil {
+		t.Error("the sub-agent notifies")
 	}
 }

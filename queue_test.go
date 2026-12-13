@@ -155,4 +155,7 @@ func TestQueueAfterAnEmptyAnswer(t *testing.T) {
 	if got := roles(f.request(1)); got != "system,user,assistant,user" {
 		t.Errorf("second request %s", got)
 	}
+	if got := assistantText(conv.Messages()); got != "ok" {
+		t.Errorf("text %q", got)
+	}
 }
