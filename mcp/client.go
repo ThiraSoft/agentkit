@@ -161,14 +161,26 @@ func (m *Client) GetToolDefinitions() []llm.Tool {
 	return defs
 }
 
+// Result is what a tool returned: its text, and its images and sounds.
+type Result struct {
+	Text  string
+	Media []llm.Media
+}
+
 // CallTool executes a tool on the MCP server with the given arguments.
-// Returns the tool result as a string.
+// Returns the text of the result; Call gives its images and sounds too.
 func (m *Client) CallTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	r, err := m.Call(ctx, name, args)
+	return r.Text, err
+}
+
+// Call executes a tool on the MCP server with the given arguments.
+func (m *Client) Call(ctx context.Context, name string, args json.RawMessage) (Result, error) {
 	// Parse arguments from JSON
 	var arguments map[string]any
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &arguments); err != nil {
-			return "", fmt.Errorf("failed to parse tool arguments: %w", err)
+			return Result{}, fmt.Errorf("failed to parse tool arguments: %w", err)
 		}
 	}
 
@@ -178,28 +190,32 @@ func (m *Client) CallTool(ctx context.Context, name string, args json.RawMessage
 		Arguments: arguments,
 	})
 	if err != nil {
-		return "", fmt.Errorf("tool call failed: %w", err)
+		return Result{}, fmt.Errorf("tool call failed: %w", err)
 	}
 
 	// Check for tool-level errors
 	if result.IsError {
 		for _, content := range result.Content {
 			if tc, ok := content.(*mcp.TextContent); ok {
-				return "", fmt.Errorf("tool error: %s", tc.Text)
+				return Result{}, fmt.Errorf("tool error: %s", tc.Text)
 			}
 		}
-		return "", fmt.Errorf("tool returned an error")
+		return Result{}, fmt.Errorf("tool returned an error")
 	}
 
-	// Extract text content from the result
-	var output string
+	var out Result
 	for _, content := range result.Content {
-		if tc, ok := content.(*mcp.TextContent); ok {
-			output += tc.Text
+		switch c := content.(type) {
+		case *mcp.TextContent:
+			out.Text += c.Text
+		case *mcp.ImageContent:
+			out.Media = append(out.Media, llm.Media{Type: llm.MediaImage, MimeType: c.MIMEType, Data: c.Data})
+		case *mcp.AudioContent:
+			out.Media = append(out.Media, llm.Media{Type: llm.MediaAudio, MimeType: c.MIMEType, Data: c.Data})
 		}
 	}
 
-	return output, nil
+	return out, nil
 }
 
 // convertMCPTool converts an MCP tool definition to the llm.Tool format.

@@ -50,6 +50,12 @@ type Hooks struct {
 	// OnQueued receives a message given to Queue when it goes into the
 	// history, on its way to the model.
 	OnQueued func(text string)
+	// OnMessage receives each answer of the model and each tool result, as
+	// they come, once in the history: a caller that keeps the conversation
+	// elsewhere follows it there. An answer cut on the way comes with what
+	// was written; the "…" that stands for an empty one does not come, nor
+	// what OnInterrupt changes.
+	OnMessage func(llm.Message)
 }
 
 // Turn summarizes a Send.
@@ -198,6 +204,24 @@ func (c *Conversation) takeQueue(r *run, h Hooks, last bool) bool {
 // Calling Send or Reset from within a hook of the active turn will deadlock;
 // Messages and SetSystem remain permitted.
 func (c *Conversation) Send(ctx context.Context, text string, h Hooks) (Turn, error) {
+	return c.SendMessage(ctx, llm.Message{Content: text}, h)
+}
+
+// SendMessage is Send for a message that carries more than text: images or
+// sounds, in its Media. Its Role is the user's, whatever it says.
+func (c *Conversation) SendMessage(ctx context.Context, m llm.Message, h Hooks) (Turn, error) {
+	m.Role = "user"
+	return c.turn(ctx, &m, h)
+}
+
+// Continue runs a turn on the history as it is, without a new message: one
+// that already ends with the user's, or with tool results. Otherwise it is
+// Send.
+func (c *Conversation) Continue(ctx context.Context, h Hooks) (Turn, error) {
+	return c.turn(ctx, nil, h)
+}
+
+func (c *Conversation) turn(ctx context.Context, m *llm.Message, h Hooks) (Turn, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r := &run{cancel: cancel, done: make(chan struct{})}
@@ -214,7 +238,9 @@ func (c *Conversation) Send(ctx context.Context, text string, h Hooks) (Turn, er
 	c.stopRunning()
 	c.running = r
 	start := len(c.messages)
-	c.messages = append(c.messages, llm.Message{Role: "user", Content: text})
+	if m != nil {
+		c.messages = append(c.messages, *m)
+	}
 	c.mu.Unlock()
 
 	turn, err := c.loop(ctx, h, start, r)
@@ -250,7 +276,7 @@ func (c *Conversation) loop(ctx context.Context, h Hooks, start int, r *run) (Tu
 			// Calls from an incomplete response are unreliable: only text
 			// is kept.
 			if resp != nil && resp.Content != "" {
-				c.add(llm.Message{Role: "assistant", Content: resp.Content})
+				c.add(llm.Message{Role: "assistant", Content: resp.Content}, h)
 			}
 			return c.end(ctx, h, start, turn, ctx.Err() != nil, err)
 		}
@@ -259,7 +285,7 @@ func (c *Conversation) loop(ctx context.Context, h Hooks, start int, r *run) (Tu
 		}
 		resp.Role = "assistant"
 		if resp.Content != "" || len(resp.ToolCalls) > 0 {
-			c.add(*resp)
+			c.add(*resp, h)
 		}
 		if len(resp.ToolCalls) == 0 {
 			// Messages queued while the model answered make the turn go
@@ -277,9 +303,7 @@ func (c *Conversation) loop(ctx context.Context, h Hooks, start int, r *run) (Tu
 		}
 		// Each call receives a result, even if interrupted: pairs remain
 		// complete by construction.
-		for _, r := range a.runTools(ctx, resp.ToolCalls, h) {
-			c.add(toolMessage(r))
-		}
+		a.runTools(ctx, resp.ToolCalls, h, func(r ToolResult) { c.add(toolMessage(r), h) })
 		if ctx.Err() != nil {
 			return c.end(ctx, h, start, turn, true, ctx.Err())
 		}
@@ -287,10 +311,13 @@ func (c *Conversation) loop(ctx context.Context, h Hooks, start int, r *run) (Tu
 	return c.end(ctx, h, start, turn, ctx.Err() != nil, ErrMaxSteps)
 }
 
-func (c *Conversation) add(m llm.Message) {
+func (c *Conversation) add(m llm.Message, h Hooks) {
 	c.mu.Lock()
 	c.messages = append(c.messages, m)
 	c.mu.Unlock()
+	if h.OnMessage != nil {
+		h.OnMessage(m)
+	}
 }
 
 // end closes the turn. If interrupted, its assistant text is replaced by
@@ -344,10 +371,14 @@ func (c *Conversation) keep(start int, kept string) {
 			c.messages[i].Content = ""
 		}
 	}
-	last := &c.messages[len(c.messages)-1]
-	if last.Role == "assistant" && len(last.ToolCalls) == 0 {
-		last.Content = kept
-		return
+	// A turn Continue started, cut before it wrote anything, has no message
+	// of its own: the last one is not its to change.
+	if len(c.messages) > start {
+		last := &c.messages[len(c.messages)-1]
+		if last.Role == "assistant" && len(last.ToolCalls) == 0 {
+			last.Content = kept
+			return
+		}
 	}
 	c.messages = append(c.messages, llm.Message{Role: "assistant", Content: kept})
 }

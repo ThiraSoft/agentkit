@@ -75,6 +75,11 @@ type Config struct {
 
 	MaxSteps      int // model calls per Send, 20 by default
 	MaxToolResult int // bytes kept from a tool result, 32 KB by default
+
+	// SequentialTools runs the calls of one message one after the other, in
+	// their order, instead of all at once: for tools that depend on what the
+	// one before did, or an Approve that should see its result.
+	SequentialTools bool
 }
 
 // Tool is a tool executed in the caller's process. Run must respect
@@ -89,6 +94,19 @@ type Tool struct {
 	// nested objects, bounds. NewTool writes it from a Go type.
 	Schema json.RawMessage
 	Run    func(ctx context.Context, args json.RawMessage) (string, error)
+	// RunMedia, when set, is called instead of Run: a tool that gives the
+	// model images or sounds beside its text.
+	RunMedia func(ctx context.Context, args json.RawMessage) (string, []llm.Media, error)
+}
+
+func (t Tool) runnable() bool { return t.Run != nil || t.RunMedia != nil }
+
+func (t Tool) run(ctx context.Context, args json.RawMessage) (string, []llm.Media, error) {
+	if t.RunMedia != nil {
+		return t.RunMedia(ctx, args)
+	}
+	out, err := t.Run(ctx, args)
+	return out, nil, err
 }
 
 // Agent brings together a provider and tools. It holds no conversation state
@@ -104,6 +122,7 @@ type Agent struct {
 	jobs          *jobs // bash's background jobs, nil without built-ins
 	maxSteps      int
 	maxToolResult int
+	sequential    bool
 }
 
 // New builds the provider, connects MCP servers and validates tools.
@@ -186,6 +205,7 @@ func newAgent(ctx context.Context, cfg Config, notify bool) (*Agent, error) {
 		remote:        map[string]bool{},
 		maxSteps:      cfg.MaxSteps,
 		maxToolResult: cfg.MaxToolResult,
+		sequential:    cfg.SequentialTools,
 	}
 	if a.maxSteps <= 0 {
 		a.maxSteps = defaultMaxSteps
@@ -195,7 +215,7 @@ func newAgent(ctx context.Context, cfg Config, notify bool) (*Agent, error) {
 	}
 
 	for _, t := range tools {
-		if t.Name == "" || t.Run == nil {
+		if t.Name == "" || !t.runnable() {
 			closeSubs()
 			return nil, fmt.Errorf("agentkit: tool %q has no name or no Run func", t.Name)
 		}

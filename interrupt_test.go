@@ -128,7 +128,7 @@ func TestResetCutsTheRunningTurn(t *testing.T) {
 // a later cancellation must not mark the turn as interrupted.
 func TestEndWithCutFalseIgnoresCanceledContext(t *testing.T) {
 	conv := newTestAgent(t, &fakeProvider{}, Config{}).NewConversation("s")
-	conv.add(llm.Message{Role: "assistant", Content: "Valid text"})
+	conv.add(llm.Message{Role: "assistant", Content: "Valid text"}, Hooks{})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // context canceled after OnFinish returned
 

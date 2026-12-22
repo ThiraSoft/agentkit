@@ -174,20 +174,27 @@ func (m *Manager) GetToolDefinitions() []llm.Tool {
 }
 
 // CallTool calls the tool name on the server that declared it. When two
-// servers declare the same name, the first one in the configs wins.
+// servers declare the same name, the first one in the configs wins. It gives
+// the text of the result; Call gives its images and sounds too.
 func (m *Manager) CallTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	r, err := m.Call(ctx, name, args)
+	return r.Text, err
+}
+
+// Call is CallTool, with the whole result.
+func (m *Manager) Call(ctx context.Context, name string, args json.RawMessage) (Result, error) {
 	m.mu.RLock()
 	server, ok := m.toolIndex[name]
 	if !ok {
 		m.mu.RUnlock()
-		return "", fmt.Errorf("tool '%s' not found in any connected MCP server", name)
+		return Result{}, fmt.Errorf("tool '%s' not found in any connected MCP server", name)
 	}
 	c, ok := m.clients[server]
 	m.mu.RUnlock()
 	if !ok {
-		return "", fmt.Errorf("server '%s' not connected", server)
+		return Result{}, fmt.Errorf("server '%s' not connected", server)
 	}
-	return c.CallTool(ctx, name, args)
+	return c.Call(ctx, name, args)
 }
 
 // Status returns the state of each server, in the order of the configs.

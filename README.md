@@ -22,6 +22,8 @@ agentkit does:
   retries on transient errors;
 - MCP servers over stdio, SSE or streamable HTTP, whose tools sit next to
   your Go tools, and the other way round: an agent served over MCP;
+- images and sounds: in a message (`SendMessage`), and in what a tool returns
+  (`Tool.RunMedia`, or an MCP tool). Anthropic takes images only;
 - sub-agents: an agent that another calls as a tool.
 
 agentkit does not do long-term memory, persistence of conversations or
@@ -35,7 +37,7 @@ you like and pass it back to `NewConversation`.
 go get github.com/ThiraSoft/agentkit
 ```
 
-Requires Go 1.25 or later.
+Requires Go 1.26 or later.
 
 ## Example
 

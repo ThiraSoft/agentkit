@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/ThiraSoft/agentkit/llm"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -24,7 +25,7 @@ func NewMCPServer(name, version string, tools ...Tool) (*MCPServer, error) {
 	s := sdk.NewServer(&sdk.Implementation{Name: name, Version: version}, nil)
 	seen := map[string]bool{}
 	for _, t := range tools {
-		if t.Name == "" || t.Run == nil {
+		if t.Name == "" || !t.runnable() {
 			return nil, fmt.Errorf("agentkit: tool %q has no name or no Run func", t.Name)
 		}
 		if seen[t.Name] {
@@ -68,11 +69,19 @@ func mcpHandler(t Tool) sdk.ToolHandler {
 		if req.Params != nil {
 			args = req.Params.Arguments
 		}
-		out, runErr := t.Run(ctx, args)
+		out, media, runErr := t.run(ctx, args)
 		if runErr != nil {
 			return mcpError(runErr.Error()), nil
 		}
-		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: out}}}, nil
+		content := []sdk.Content{&sdk.TextContent{Text: out}}
+		for _, m := range media {
+			if m.Type == llm.MediaAudio {
+				content = append(content, &sdk.AudioContent{Data: m.Data, MIMEType: m.MimeType})
+			} else {
+				content = append(content, &sdk.ImageContent{Data: m.Data, MIMEType: m.MimeType})
+			}
+		}
+		return &sdk.CallToolResult{Content: content}, nil
 	}
 }
 

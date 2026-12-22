@@ -224,7 +224,7 @@ func audioMimeToFormat(mime string) string {
 // a JSON string and type is always "function".
 // It also sanitizes the history to remove incomplete tool sequences.
 func toOpenAIMessages(messages []Message, audioFormat string, dropReasoning bool) []openaiMessage {
-	clean := sanitizeMessages(messages)
+	clean := sanitizeMessages(liftToolMedia(messages))
 	out := make([]openaiMessage, len(clean))
 	for i, m := range clean {
 		var content any = m.Content
@@ -256,6 +256,25 @@ func toOpenAIMessages(messages []Message, audioFormat string, dropReasoning bool
 					},
 				}
 			}
+		}
+	}
+	return out
+}
+
+// liftToolMedia moves the media of tool results into a user message after
+// them: in OpenAI's format, a tool message carries text alone.
+func liftToolMedia(messages []Message) []Message {
+	out := make([]Message, 0, len(messages))
+	var media []Media
+	for i, m := range messages {
+		if m.Role == "tool" && len(m.Media) > 0 {
+			media = append(media, m.Media...)
+			m.Media = nil
+		}
+		out = append(out, m)
+		if len(media) > 0 && (i+1 == len(messages) || messages[i+1].Role != "tool") {
+			out = append(out, Message{Role: "user", Content: "[Returned by the tools above.]", Media: media})
+			media = nil
 		}
 	}
 	return out

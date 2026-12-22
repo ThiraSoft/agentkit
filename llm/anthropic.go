@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -365,10 +366,18 @@ func (p *anthropicProvider) normalizeMessages(messages []Message) (string, []map
 		// Tool results: group all subsequent ones
 		toolResults := []any{}
 		for i < len(messages) && messages[i].Role == "tool" {
+			var content any = messages[i].Content
+			if len(messages[i].Media) > 0 {
+				blocks := anthropicMedia(messages[i].Media)
+				if messages[i].Content != "" {
+					blocks = append([]any{map[string]any{"type": "text", "text": messages[i].Content}}, blocks...)
+				}
+				content = blocks
+			}
 			toolResults = append(toolResults, map[string]any{
 				"type":        "tool_result",
 				"tool_use_id": messages[i].ToolID,
-				"content":     messages[i].Content,
+				"content":     content,
 			})
 			i++
 		}
@@ -394,6 +403,12 @@ func (p *anthropicProvider) buildContent(msg Message, withThinking bool) []any {
 		}
 	}
 
+	// Media, before the text that speaks of them. Only a user message can
+	// carry them.
+	if msg.Role == "user" {
+		content = append(content, anthropicMedia(msg.Media)...)
+	}
+
 	// Text
 	if msg.Content != "" {
 		content = append(content, map[string]string{
@@ -415,6 +430,35 @@ func (p *anthropicProvider) buildContent(msg Message, withThinking bool) []any {
 	}
 
 	return content
+}
+
+// anthropicMedia is the content blocks of media. The Messages API takes
+// images only: a note stands for anything else, so that the model can say it
+// did not get it.
+func anthropicMedia(media []Media) []any {
+	var blocks []any
+	for _, m := range media {
+		if m.Type != MediaImage {
+			blocks = append(blocks, map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf("[%s attached, but this model cannot receive it]", m.Type),
+			})
+			continue
+		}
+		mime := m.MimeType
+		if mime == "" {
+			mime = "image/jpeg"
+		}
+		blocks = append(blocks, map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": mime,
+				"data":       base64.StdEncoding.EncodeToString(m.Data),
+			},
+		})
+	}
+	return blocks
 }
 
 func (p *anthropicProvider) convertTools(tools []Tool) []map[string]any {

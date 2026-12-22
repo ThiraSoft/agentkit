@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ThiraSoft/agentkit/llm"
+	"github.com/ThiraSoft/agentkit/mcp"
 )
 
 // ToolCall is a tool call requested by the model.
@@ -21,21 +22,30 @@ type ToolResult struct {
 	ID, Name string
 	Content  string
 	Err      string
+	Media    []llm.Media // images and sounds, from RunMedia or an MCP tool
 }
 
 const interrupted = "interrupted"
 
-// runTools executes calls from the same message in parallel and returns
-// results in the order of the calls. OnToolCall and Approve are called
+// Declined is the Content and the Err of the ToolResult of a call that
+// Hooks.Approve refused.
+const Declined = "declined by user"
+
+// runTools executes calls from the same message in parallel and gives add
+// their results, in the order of the calls. OnToolCall and Approve are called
 // first, one call after another, then OnToolResult as each result is known,
-// in the order they finish; all of them in the Send goroutine.
-func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, h Hooks) []ToolResult {
+// in the order they finish; all of them in the Send goroutine. With
+// Config.SequentialTools, each call goes through all of it before the next.
+func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, h Hooks, add func(ToolResult)) {
 	results := make([]ToolResult, len(calls))
 	done := make(chan int, len(calls))
 	report := func(i int, r ToolResult) {
 		results[i] = r
 		if h.OnToolResult != nil {
 			h.OnToolResult(r)
+		}
+		if a.sequential {
+			add(r)
 		}
 	}
 	running := 0
@@ -49,7 +59,11 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, h Hooks) []T
 			h.OnToolCall(c)
 		}
 		if h.Approve != nil && !h.Approve(c) {
-			report(i, ToolResult{ID: c.ID, Name: c.Name, Content: "declined by user", Err: "declined by user"})
+			report(i, ToolResult{ID: c.ID, Name: c.Name, Content: Declined, Err: Declined})
+			continue
+		}
+		if a.sequential {
+			report(i, a.runTool(ctx, c))
 			continue
 		}
 		running++
@@ -62,7 +76,11 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, h Hooks) []T
 		i := <-done
 		report(i, results[i])
 	}
-	return results
+	if !a.sequential {
+		for _, r := range results {
+			add(r)
+		}
+	}
 }
 
 func (a *Agent) runTool(ctx context.Context, c ToolCall) (r ToolResult) {
@@ -76,13 +94,17 @@ func (a *Agent) runTool(ctx context.Context, c ToolCall) (r ToolResult) {
 		}
 	}()
 	var out string
+	var media []llm.Media
 	var err error
+	local, isLocal := a.local[c.Name]
 	switch {
 	case ctx.Err() != nil:
-	case a.local[c.Name].Run != nil:
-		out, err = a.local[c.Name].Run(ctx, c.Arguments)
+	case isLocal:
+		out, media, err = local.run(ctx, c.Arguments)
 	case a.remote[c.Name]:
-		out, err = a.manager.CallTool(ctx, c.Name, c.Arguments)
+		var res mcp.Result
+		res, err = a.manager.Call(ctx, c.Name, c.Arguments)
+		out, media = res.Text, res.Media
 	default:
 		err = fmt.Errorf("unknown tool %s", c.Name)
 	}
@@ -92,7 +114,7 @@ func (a *Agent) runTool(ctx context.Context, c ToolCall) (r ToolResult) {
 	case err != nil:
 		r.Content, r.Err = "error: "+err.Error(), err.Error()
 	default:
-		r.Content = truncate(out, a.maxToolResult)
+		r.Content, r.Media = truncate(out, a.maxToolResult), media
 	}
 	return r
 }
@@ -111,5 +133,5 @@ func truncate(s string, max int) string {
 }
 
 func toolMessage(r ToolResult) llm.Message {
-	return llm.Message{Role: "tool", Content: r.Content, ToolID: r.ID, Name: r.Name}
+	return llm.Message{Role: "tool", Content: r.Content, ToolID: r.ID, Name: r.Name, Media: r.Media}
 }

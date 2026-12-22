@@ -268,21 +268,12 @@ func (p *geminiProvider) convertMessages(messages []Message) (string, []map[stri
 			role = "model"
 		}
 
-		parts := []map[string]any{}
-
-		// Media
-		for _, m := range msg.Media {
-			parts = append(parts, map[string]any{
-				"inline_data": map[string]any{
-					"mime_type": m.MimeType,
-					"data":      base64.StdEncoding.EncodeToString(m.Data),
-				},
-			})
-		}
+		parts := geminiMedia(msg.Media)
 
 		// Tool responses: group all consecutive tool results
 		if msg.Role == "tool" {
 			toolParts := []map[string]any{}
+			var media []map[string]any
 			for i < len(messages) && messages[i].Role == "tool" {
 				toolParts = append(toolParts, map[string]any{
 					"functionResponse": map[string]any{
@@ -290,13 +281,15 @@ func (p *geminiProvider) convertMessages(messages []Message) (string, []map[stri
 						"response": map[string]any{"result": messages[i].Content},
 					},
 				})
+				media = append(media, geminiMedia(messages[i].Media)...)
 				i++
 			}
 			i-- // Compensate for the main loop's i++
 
+			// What the tools returned beside text follows their responses.
 			contents = append(contents, map[string]any{
 				"role":  "user",
-				"parts": toolParts,
+				"parts": append(toolParts, media...),
 			})
 			continue
 		}
@@ -332,6 +325,20 @@ func (p *geminiProvider) convertMessages(messages []Message) (string, []map[stri
 	}
 
 	return systemPrompt, contents
+}
+
+// geminiMedia is the parts of media.
+func geminiMedia(media []Media) []map[string]any {
+	parts := []map[string]any{}
+	for _, m := range media {
+		parts = append(parts, map[string]any{
+			"inline_data": map[string]any{
+				"mime_type": m.MimeType,
+				"data":      base64.StdEncoding.EncodeToString(m.Data),
+			},
+		})
+	}
+	return parts
 }
 
 func (p *geminiProvider) convertResponse(content struct {
