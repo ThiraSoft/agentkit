@@ -59,7 +59,6 @@ func TestToolsRunInParallelAndInOrder(t *testing.T) {
 		}
 	})
 	fast := echoTool("fast", func(context.Context, json.RawMessage) (string, error) {
-		close(fastDone)
 		return "fast done", nil
 	})
 	f := &fakeProvider{replies: []fakeReply{
@@ -69,9 +68,14 @@ func TestToolsRunInParallelAndInOrder(t *testing.T) {
 	conv := newTestAgent(t, f, Config{Tools: []Tool{slow, fast}}).NewConversation("s")
 	var events []string
 	turn, err := conv.Send(context.Background(), "Go", Hooks{
-		OnStepEnd:    func() { events = append(events, "step end") },
-		OnToolCall:   func(c ToolCall) { events = append(events, "call "+c.Name) },
-		OnToolResult: func(r ToolResult) { events = append(events, "result "+r.Name) },
+		OnStepEnd:  func() { events = append(events, "step end") },
+		OnToolCall: func(c ToolCall) { events = append(events, "call "+c.Name) },
+		OnToolResult: func(r ToolResult) {
+			events = append(events, "result "+r.Name)
+			if r.Name == "fast" {
+				close(fastDone) // not sooner: slow's result could pass before
+			}
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
